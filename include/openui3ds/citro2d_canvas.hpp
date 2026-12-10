@@ -4,6 +4,8 @@
 
 #ifdef __3DS__
 #include <3ds.h>
+#undef keysDown
+#undef keysHeld
 #include <citro2d.h>
 #include <citro3d.h>
 

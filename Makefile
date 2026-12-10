@@ -30,7 +30,7 @@ ARCH            := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
 CFLAGS          := -g -Wall -Wextra -O2 -mword-relocations -ffunction-sections $(ARCH)
 CFLAGS          += $(INCLUDE) -D__3DS__
-CXXFLAGS        := $(CFLAGS) -fno-rtti -std=gnu++17
+CXXFLAGS        := $(CFLAGS) -fno-rtti -Wno-psabi -std=gnu++17
 
 ASFLAGS         := -g $(ARCH)
 LDFLAGS         := -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
