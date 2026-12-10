@@ -1,0 +1,18 @@
+# Build outputs
+build/
+build_3ds/
+*.o
+*.d
+*.elf
+*.map
+*.3dsx
+*.smdh
+
+# Local OAuth tokens & API keys — NEVER commit!
+openui3ds_config.json
+config.json
+.env
+
+# OS / Editor
+.DS_Store
+*.swp

@@ -1,0 +1,36 @@
+name: Build Nintendo 3DS (.3dsx) & Run Conformance Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-openui-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone official OpenUI 1.0 conformance fixtures
+        run: git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
+      - name: Build and run C++17 unit + 1.0 conformance test suite
+        run: |
+          make -f Makefile.host CXX=g++ build/test_conformance
+          ./build/test_conformance /tmp/openui-spec/spec/fixtures/1.0
+
+  build-3dsx:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkitarm:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install 3ds-curl (libcurl + mbedTLS for direct 3DS HTTPS)
+        run: dkp-pacman -Sy --noconfirm 3ds-curl
+      - name: Build openui3ds.3dsx
+        run: make
+      - name: Upload 3DS Homebrew Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: openui3ds-homebrew
+          path: |
+            openui3ds.3dsx
+            openui3ds.smdh

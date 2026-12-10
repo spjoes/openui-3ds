@@ -1,0 +1,60 @@
+#---------------------------------------------------------------------------------
+# Host Build Makefile (macOS / Linux)
+# - Builds libopenui.a (reusable C++17 OpenUI Lang 1.0 library)
+# - Builds build/test_conformance (unit + official OpenUI 1.0 conformance runner)
+# - Builds build/openui3ds_sim (SDL2 Dual-Screen Nintendo 3DS Simulator)
+#---------------------------------------------------------------------------------
+CXX      ?= clang++
+CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Iinclude -I.
+BUILD    := build
+
+SDL2_CFLAGS := $(shell sdl2-config --cflags 2>/dev/null)
+SDL2_LIBS   := $(shell sdl2-config --libs 2>/dev/null)
+
+CORE_SRCS := \
+	src/openui/value.cpp \
+	src/openui/lexer.cpp \
+	src/openui/schema.cpp \
+	src/openui/parser.cpp \
+	src/openui/evaluator.cpp \
+	src/openui/runtime.cpp
+
+RENDER_SRCS := \
+	src/openui3ds/canvas.cpp \
+	src/openui3ds/sdl2_canvas.cpp \
+	src/openui3ds/renderer.cpp \
+	src/openui3ds/hardware.cpp \
+	src/openui3ds/oauth.cpp \
+	src/openui3ds/llm_host.cpp \
+	src/openui3ds/stream_client.cpp
+
+CORE_OBJS := $(patsubst src/openui/%.cpp,$(BUILD)/core_%.o,$(CORE_SRCS))
+
+.PHONY: all test sim lib clean
+
+all: lib test sim
+
+$(BUILD):
+	@mkdir -p $(BUILD)
+
+$(BUILD)/core_%.o: src/openui/%.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+lib: $(BUILD)/libopenui.a
+
+$(BUILD)/libopenui.a: $(CORE_OBJS)
+	ar rcs $@ $^
+
+test: $(BUILD)/test_conformance
+	./$(BUILD)/test_conformance
+
+$(BUILD)/test_conformance: $(CORE_OBJS) tests/test_conformance.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/test_conformance.cpp -o $@
+
+sim: $(BUILD)/openui3ds_sim
+
+$(BUILD)/openui3ds_sim: $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(SDL2_CFLAGS) $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp $(SDL2_LIBS) -lcurl -o $@
+
+clean:
+	rm -rf $(BUILD)

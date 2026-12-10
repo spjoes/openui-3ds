@@ -1,0 +1,544 @@
+#include "app/demos.hpp"
+#include "openui/runtime.hpp"
+#include "openui3ds/hardware.hpp"
+#include "openui3ds/llm_host.hpp"
+#include "openui3ds/renderer.hpp"
+#include "openui3ds/stream_client.hpp"
+
+#ifdef __3DS__
+#include "openui3ds/citro2d_canvas.hpp"
+#else
+#include "openui3ds/sdl2_canvas.hpp"
+#endif
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <string>
+#include <vector>
+
+using namespace openui;
+using namespace openui3ds;
+
+int main(int argc, char** argv) {
+    (void)argc;
+    (void)argv;
+
+    HttpStreamClient::initNetwork();
+
+#ifdef __3DS__
+    Citro2DCanvas canvas;
+#else
+    SDL2Canvas canvas(2);
+#endif
+    if (!canvas.init()) {
+        HttpStreamClient::shutdownNetwork();
+        return 1;
+    }
+
+    HardwareMonitor hardware;
+    hardware.init();
+
+    LibrarySpec lib = createStandard3DSLibrary();
+    Session session(lib);
+    Renderer renderer;
+    SimulatedStreamer streamer;
+    LLMHost llmHost;
+
+    // Teach the LLM about the on-device OpenUI 1.0 Query tool "3ds_hardware"
+    llmHost.setExtraSystemInstructions(
+        "On-device Query tools available:\n"
+        "- Query(\"3ds_hardware\", {}, {platform:\"3DS\", batteryPercent:0, charging:false, wifiLevel:0, slider3D:0, accelX:0, accelY:0, uptimeSeconds:0}, 1)\n"
+        "  Returns live Nintendo 3DS battery, Wi-Fi bars, 3D depth slider, accelerometer tilt, and uptime (refreshes every 1s when 4th arg is 1)."
+    );
+
+    // If already signed in with ChatGPT (or API key set), pull available account models on startup
+    if (llmHost.isSignedInWithChatGPT() || !llmHost.apiKey().empty()) {
+        llmHost.fetchAvailableModels();
+    }
+
+    // Register real 3DS hardware OpenUI Query tool + demo tools
+    hardware.registerOpenUITools(session);
+
+    int ticketCounter = 0;
+    session.registerTool("listTickets", [&](const Value& args) -> ToolCallResult {
+        std::string status = args.getField("status") ? args.getField("status")->toDisplayString() : "open";
+        Array rows;
+        if (status == "open") {
+            if (ticketCounter < 1) {
+                rows.push_back(Value::makeObject({
+                    {"title", Value::makeString("3D Slider Depth Calibration")},
+                    {"priority", Value::makeString("high")},
+                    {"score", Value::makeNumber(98)}
+                }));
+            }
+            rows.push_back(Value::makeObject({
+                {"title", Value::makeString("SSE Chunked Transfer Buffer")},
+                {"priority", Value::makeString("high")},
+                {"score", Value::makeNumber(91)}
+            }));
+            rows.push_back(Value::makeObject({
+                {"title", Value::makeString("swkbd UTF-8 Accent Support")},
+                {"priority", Value::makeString("normal")},
+                {"score", Value::makeNumber(74)}
+            }));
+        } else {
+            rows.push_back(Value::makeObject({
+                {"title", Value::makeString("OpenUI 1.0 Conformance Suite")},
+                {"priority", Value::makeString("normal")},
+                {"score", Value::makeNumber(100)}
+            }));
+        }
+        return {true, Value::makeObject({{"rows", Value::makeArray(std::move(rows))}}), ""};
+    });
+
+    session.registerTool("resolveTop", [&](const Value&) -> ToolCallResult {
+        ticketCounter++;
+        return {true, Value::makeObject({{"resolved", Value::makeNumber(ticketCounter)}}), ""};
+    });
+
+    auto demos = getShowcaseDemos();
+    size_t demoIdx = 0;
+    bool patchApplied = false;
+    bool liveAiMode = false;
+    bool loginOverlay = false;
+    bool urlOverlay = false;
+    std::string activeUrl;
+    QrMatrix activeUrlQr;
+    std::string activePrompt;
+    std::string lastToast;
+
+    // Spec-compliant OpenUI 1.0 HostEvent callback:
+    // @ToAssistant / Form submit automatically sends a multi-turn follow-up when in live AI mode
+    // (or starts a live AI turn if the user taps an "Ask AI..." button from a demo!)
+    session.setEventCallback([&](const HostEvent& ev) {
+        if (ev.type == "continue_conversation") {
+            if (liveAiMode || ev.humanFriendlyMessage.find("Analyze my 3DS") != std::string::npos) {
+                streamer.stop();
+                liveAiMode = true;
+                activePrompt = ev.humanFriendlyMessage;
+                renderer.resetView();
+                if (llmHost.sendActionFollowUp(ev, session)) {
+                    lastToast = "Streaming AI follow-up...";
+                } else {
+                    lastToast = llmHost.lastError();
+                }
+            } else {
+                lastToast = "Event: " + ev.humanFriendlyMessage;
+            }
+        } else if (ev.type == "open_url") {
+            const Value* u = ev.params.getField("url");
+            std::string urlStr = u ? u->toDisplayString() : "";
+            if (!urlStr.empty()) {
+                activeUrl = urlStr;
+                activeUrlQr = QrMatrix{};
+                generateQrCode(activeUrl, activeUrlQr);
+                urlOverlay = true;
+            }
+        } else {
+            lastToast = "Action: @" + ev.type;
+        }
+    });
+
+    auto loadDemo = [&](size_t idx, bool progressive) {
+        demoIdx = idx % demos.size();
+        patchApplied = false;
+        liveAiMode = false;
+        llmHost.clearHistory();
+        lastToast.clear();
+        session.reset();
+        renderer.resetView();
+        if (progressive) {
+            streamer.start(demos[demoIdx].source, 16, 18);
+        } else {
+            streamer.stop();
+            session.setProgram(demos[demoIdx].source);
+        }
+    };
+
+    auto openAskAIPrompt = [&]() {
+        std::string prompt;
+        if (canvas.openKeyboard("Ask AI to build a 3DS UI", "", prompt) && !prompt.empty()) {
+            streamer.stop();
+            liveAiMode = true;
+            activePrompt = prompt;
+            renderer.resetView();
+            if (llmHost.sendUserPrompt(prompt, session)) {
+                lastToast = "AI Streaming...";
+            } else {
+                lastToast = llmHost.lastError();
+            }
+        }
+    };
+
+    // Wire persistent bottom touch dock buttons
+    renderer.setDockCallback([&](DockAction act) {
+        if (act == DockAction::PrevDemo) {
+            loadDemo((demoIdx + demos.size() - 1) % demos.size(), true);
+        } else if (act == DockAction::NextDemo) {
+            loadDemo((demoIdx + 1) % demos.size(), true);
+        } else if (act == DockAction::AskAI) {
+            openAskAIPrompt();
+        } else if (act == DockAction::SignInChatGPT) {
+            loginOverlay = true;
+            if (llmHost.isSignedInWithChatGPT()) {
+                if (llmHost.availableModels().empty()) llmHost.fetchAvailableModels();
+            } else {
+                llmHost.startChatGPTLogin();
+            }
+        } else if (act == DockAction::ReplayStream) {
+            if (liveAiMode) {
+                openAskAIPrompt();
+            } else {
+                loadDemo(demoIdx, true);
+            }
+        }
+    });
+
+    // Helper: render the Dual-Screen "Sign in with ChatGPT" QR Code & Auth screen
+    auto renderSignInOverlay = [&]() {
+        const Theme& th = renderer.theme();
+        const QrMatrix& qr = llmHost.oauth().qrCode();
+        bool signedIn = llmHost.isSignedInWithChatGPT();
+
+        canvas.beginFrame();
+        canvas.setParallaxScale(0.0f);
+        canvas.setTiltOffset(0.0f, 0.0f);
+
+        // Top Screen: Scannable QR Code + Instructions
+        canvas.beginScreen(ScreenTarget::TopLeft, th.bgTop);
+        canvas.drawRect(0, 0, TOP_SCREEN_W, 20, th.surface);
+        canvas.drawText(10, 5, 0.44f, th.textPrimary, "Sign in with ChatGPT (OAuth 2.0 + PKCE)");
+
+        if (!signedIn && qr.size > 0) {
+            float maxBox = 186.0f;
+            float cell = std::floor(maxBox / static_cast<float>(qr.size + 4));
+            if (cell < 2.0f) cell = 2.0f;
+            float boxSize = cell * static_cast<float>(qr.size + 4);
+            float qx = 14.0f;
+            float qy = 26.0f + (maxBox - boxSize) * 0.5f;
+            canvas.drawRect(qx, qy, boxSize, boxSize, {255, 255, 255, 255});
+            float ox = qx + cell * 2.0f;
+            float oy = qy + cell * 2.0f;
+            for (int y = 0; y < qr.size; ++y) {
+                for (int x = 0; x < qr.size; ++x) {
+                    if (qr.at(x, y)) {
+                        canvas.drawRect(ox + x * cell, oy + y * cell, cell, cell, {12, 16, 24, 255});
+                    }
+                }
+            }
+        }
+
+        float rx = signedIn ? 18.0f : 210.0f;
+        canvas.drawText(rx, 30, 0.48f, signedIn ? th.success : th.info,
+                        signedIn ? "Signed in with ChatGPT!" : "Scan QR on Phone");
+        if (signedIn) {
+            canvas.drawText(rx, 52, 0.42f, th.textPrimary, "Active Model: " + llmHost.model());
+            canvas.drawText(rx, 72, 0.38f, th.textSecondary,
+                            "Account Models (" + std::to_string(llmHost.availableModels().size()) + "):");
+            float my = 88.0f;
+            const auto& mods = llmHost.availableModels();
+            for (size_t i = 0; i < mods.size() && i < 8; ++i) {
+                bool sel = (mods[i].id == llmHost.model());
+                std::string prefix = sel ? "> " : "  ";
+                canvas.drawText(rx, my, 0.36f, sel ? th.focusRing : th.textMuted,
+                                prefix + mods[i].displayName + " (" + mods[i].id + ")");
+                my += 13.0f;
+            }
+            if (!llmHost.lastError().empty()) {
+                canvas.drawText(rx, 206, 0.36f, th.danger, llmHost.lastError());
+            }
+        } else {
+            canvas.drawText(rx, 58, 0.38f, th.textSecondary, "1. Scan QR (or use browser)");
+            canvas.drawText(rx, 74, 0.38f, th.textSecondary, "2. Approve Plan Usage");
+            canvas.drawText(rx, 90, 0.38f, th.textSecondary, "3. Redirect returns to 3DS");
+            canvas.drawText(rx, 114, 0.36f, th.textMuted, "Callback:");
+            canvas.drawText(rx, 128, 0.34f, th.textPrimary, llmHost.oauth().redirectUri());
+            canvas.drawText(rx, 148, 0.36f, th.textMuted, "Client ID:");
+            canvas.drawText(rx, 162, 0.34f, th.textPrimary, llmHost.clientId());
+            if (!llmHost.lastError().empty()) {
+                canvas.drawText(rx, 186, 0.36f, th.danger, llmHost.lastError());
+            }
+        }
+
+        // Bottom Screen: Touch Controls for OAuth & Model Selector
+        canvas.beginScreen(ScreenTarget::Bottom, th.bgBottom);
+        canvas.drawRect(0, 0, BOTTOM_SCREEN_W, 20, th.surface);
+        canvas.drawText(10, 5, 0.42f, th.info, signedIn ? "CHATGPT MODEL & ACCOUNT" : "CHATGPT OAUTH CONTROLS");
+
+        auto drawBtn = [&](Rect r, const std::string& label, Color bg) {
+            canvas.drawRoundedRect(r.x, r.y, r.w, r.h, 5.0f, bg);
+            float tw = canvas.measureTextWidth(label, 0.40f);
+            canvas.drawText(r.x + (r.w - tw) * 0.5f, r.y + 8.0f, 0.40f, th.textPrimary, label);
+        };
+
+        if (signedIn) {
+            drawBtn({16, 36,  288, 32}, "Model: " + llmHost.model() + " (Tap to Switch)", th.primary);
+            drawBtn({16, 78,  288, 32}, "Refresh Models from Account", th.surfaceAlt);
+            drawBtn({16, 120, 288, 32}, "Sign Out (Clear OAuth Tokens)", th.danger);
+            drawBtn({16, 178, 288, 34}, "Back to OpenUI [B]", th.secondary);
+        } else {
+            drawBtn({16, 36,  288, 32}, "Paste Auth Code (swkbd)", th.primary);
+            drawBtn({16, 78,  288, 32}, "Set OAuth Client ID (oaiapp_...)", th.surfaceAlt);
+            drawBtn({16, 120, 288, 32}, "Use API Key Instead (swkbd)", th.surfaceAlt);
+            drawBtn({16, 178, 288, 34}, "Back to OpenUI [B]", th.secondary);
+        }
+
+        canvas.endFrame();
+    };
+
+    // Helper: render the Dual-Screen @OpenUrl QR Code + Browser Handoff overlay
+    auto renderUrlOverlay = [&]() {
+        const Theme& th = renderer.theme();
+        canvas.beginFrame();
+        canvas.setParallaxScale(0.0f);
+        canvas.setTiltOffset(0.0f, 0.0f);
+
+        // Top Screen: Scannable QR Code + URL Preview
+        canvas.beginScreen(ScreenTarget::TopLeft, th.bgTop);
+        canvas.drawRect(0, 0, TOP_SCREEN_W, 20, th.surface);
+        canvas.drawText(10, 5, 0.44f, th.textPrimary, "Open Link (@OpenUrl)");
+
+        if (activeUrlQr.size > 0) {
+            float maxBox = 186.0f;
+            float cell = std::floor(maxBox / static_cast<float>(activeUrlQr.size + 4));
+            if (cell < 2.0f) cell = 2.0f;
+            float boxSize = cell * static_cast<float>(activeUrlQr.size + 4);
+            float qx = 14.0f;
+            float qy = 26.0f + (maxBox - boxSize) * 0.5f;
+            canvas.drawRect(qx, qy, boxSize, boxSize, {255, 255, 255, 255});
+            float ox = qx + cell * 2.0f;
+            float oy = qy + cell * 2.0f;
+            for (int y = 0; y < activeUrlQr.size; ++y) {
+                for (int x = 0; x < activeUrlQr.size; ++x) {
+                    if (activeUrlQr.at(x, y)) {
+                        canvas.drawRect(ox + x * cell, oy + y * cell, cell, cell, {12, 16, 24, 255});
+                    }
+                }
+            }
+        }
+
+        float rx = 210.0f;
+        canvas.drawText(rx, 36, 0.46f, th.info, "Scan with Phone");
+        canvas.drawText(rx, 58, 0.36f, th.textSecondary, "Point your phone camera at");
+        canvas.drawText(rx, 72, 0.36f, th.textSecondary, "the QR code to open this");
+        canvas.drawText(rx, 86, 0.36f, th.textSecondary, "link in a modern browser.");
+        canvas.drawText(rx, 112, 0.36f, th.textMuted, "URL:");
+        // Wrap URL across lines in the right column
+        float uy = 126.0f;
+        for (size_t i = 0; i < activeUrl.size() && uy < 224.0f; i += 28) {
+            canvas.drawText(rx, uy, 0.34f, th.textPrimary, activeUrl.substr(i, 28));
+            uy += 12.0f;
+        }
+
+        // Bottom Screen: Browser Launch + Back
+        canvas.beginScreen(ScreenTarget::Bottom, th.bgBottom);
+        canvas.drawRect(0, 0, BOTTOM_SCREEN_W, 20, th.surface);
+        canvas.drawText(10, 5, 0.42f, th.info, "LINK HANDOFF");
+
+        auto drawBtn = [&](Rect r, const std::string& label, Color bg) {
+            canvas.drawRoundedRect(r.x, r.y, r.w, r.h, 5.0f, bg);
+            float tw = canvas.measureTextWidth(label, 0.42f);
+            canvas.drawText(r.x + (r.w - tw) * 0.5f, r.y + 8.0f, 0.42f, th.textPrimary, label);
+        };
+
+#ifdef __3DS__
+        drawBtn({16, 54, 288, 36}, "Open in 3DS Browser (Limited TLS)", th.primary);
+#else
+        drawBtn({16, 54, 288, 36}, "Open in System Browser", th.primary);
+#endif
+        drawBtn({16, 112, 288, 36}, "Back to OpenUI [B]", th.secondary);
+        canvas.endFrame();
+    };
+
+    // Start with progressive streaming of Demo 0!
+    loadDemo(0, true);
+
+    InputState input;
+    while (true) {
+        canvas.pollInput(input);
+        if (input.quitRequested || (input.keysDown & InputState::BTN_START)) {
+            break;
+        }
+
+        uint64_t nowMs = canvas.nowMs();
+        hardware.update(nowMs, input.slider3D);
+
+        // Handle @OpenUrl Dual-Screen QR + Browser Handoff Overlay
+        if (urlOverlay) {
+            if (input.keysDown & InputState::BTN_B) {
+                urlOverlay = false;
+            }
+            if (input.touchUp) {
+                Rect bOpen{16, 54, 288, 36};
+                Rect bBack{16, 112, 288, 36};
+                if (bOpen.contains(input.touchX, input.touchY)) {
+#if defined(__APPLE__) && !defined(__3DS__)
+                    std::string cmd = "open \"" + activeUrl + "\" >/dev/null 2>&1 &";
+                    (void)std::system(cmd.c_str());
+                    lastToast = "Opened in browser";
+#elif defined(__3DS__)
+                    // Launch Nintendo 3DS Internet Browser applet (NS_APPID_WEB)
+                    u8 buf[0x400];
+                    std::memset(buf, 0, sizeof(buf));
+                    std::strncpy(reinterpret_cast<char*>(buf), activeUrl.c_str(), sizeof(buf) - 1);
+                    aptLaunchLibraryApplet(APPID_WEB, buf, sizeof(buf), 0);
+#endif
+                    urlOverlay = false;
+                } else if (bBack.contains(input.touchX, input.touchY)) {
+                    urlOverlay = false;
+                }
+            }
+            renderUrlOverlay();
+            continue;
+        }
+
+        // Handle Sign in with ChatGPT Dual-Screen Overlay
+        if (loginOverlay) {
+            llmHost.poll(session);
+            if (llmHost.oauth().state() == OAuthState::Completed) {
+                loginOverlay = false;
+                lastToast = "Signed in with ChatGPT!";
+            }
+            if (input.keysDown & InputState::BTN_B) {
+                llmHost.cancelLogin();
+                loginOverlay = false;
+            }
+            if (input.touchUp) {
+                Rect b1{16, 36,  288, 32};
+                Rect b2{16, 78,  288, 32};
+                Rect b3{16, 120, 288, 32};
+                Rect b4{16, 178, 288, 34};
+                if (b1.contains(input.touchX, input.touchY)) {
+                    if (llmHost.isSignedInWithChatGPT()) {
+                        if (llmHost.availableModels().empty()) llmHost.fetchAvailableModels();
+                        else llmHost.selectNextModel();
+                    } else {
+                        std::string code;
+                        if (canvas.openKeyboard("Paste OAuth code or callback URL", "", code) && !code.empty()) {
+                            if (llmHost.submitManualOAuthCode(code)) {
+                                llmHost.fetchAvailableModels();
+                                loginOverlay = false;
+                                lastToast = "Signed in with ChatGPT!";
+                            }
+                        }
+                    }
+                } else if (b2.contains(input.touchX, input.touchY)) {
+                    if (llmHost.isSignedInWithChatGPT()) {
+                        llmHost.fetchAvailableModels();
+                    } else {
+                        std::string cid = llmHost.clientId();
+                        if (canvas.openKeyboard("OpenAI OAuth Client ID", cid, cid) && !cid.empty()) {
+                            llmHost.setClientId(cid);
+                            llmHost.startChatGPTLogin();
+                        }
+                    }
+                } else if (b3.contains(input.touchX, input.touchY)) {
+                    if (llmHost.isSignedInWithChatGPT()) {
+                        llmHost.signOut();
+                        lastToast = "Signed out";
+                    } else {
+                        std::string key = llmHost.apiKey();
+                        if (canvas.openKeyboard("OpenAI API Key (sk-...)", key, key)) {
+                            llmHost.setApiKey(key);
+                            loginOverlay = false;
+                            lastToast = "Saved API Key";
+                        }
+                    }
+                } else if (b4.contains(input.touchX, input.touchY)) {
+                    llmHost.cancelLogin();
+                    loginOverlay = false;
+                }
+            }
+            renderSignInOverlay();
+            continue;
+        }
+
+        renderer.setSignedInBadge(llmHost.isSignedInWithChatGPT());
+
+        // L / R: Switch between showcase demos (with progressive streaming!)
+        if (input.keysDown & InputState::BTN_R) {
+            loadDemo((demoIdx + 1) % demos.size(), true);
+        } else if (input.keysDown & InputState::BTN_L) {
+            loadDemo((demoIdx + demos.size() - 1) % demos.size(), true);
+        }
+
+        // X: Replay progressive streaming animation
+        if (input.keysDown & InputState::BTN_X) {
+            if (liveAiMode) openAskAIPrompt();
+            else loadDemo(demoIdx, true);
+        }
+
+        // SELECT: Apply incremental OpenUI patch on Demo 0, or configure saved LLM endpoint
+        if (input.keysDown & InputState::BTN_SELECT) {
+            if (!liveAiMode && !demos[demoIdx].patchSource.empty() && !patchApplied) {
+                streamer.stop();
+                session.applyPatch(demos[demoIdx].patchSource);
+                patchApplied = true;
+                lastToast = "Applied OpenUI Patch!";
+            } else {
+                std::string ep = llmHost.endpoint();
+                if (canvas.openKeyboard("LLM Endpoint URL (saved)", ep, ep) && !ep.empty()) {
+                    llmHost.setEndpoint(ep);
+                    lastToast = "Saved Endpoint";
+                }
+            }
+        }
+
+        // Y: Toggle Bottom Screen between Control Deck and Live Stream/$state Inspector
+        if (input.keysDown & InputState::BTN_Y) {
+            renderer.cycleBottomMode();
+        }
+
+        // Advance active streams & timed OpenUI 1.0 Query refreshes
+        bool wasLlmStreaming = llmHost.isStreaming();
+        streamer.tick(nowMs, session);
+        llmHost.poll(session);
+        if (wasLlmStreaming && !llmHost.isStreaming()) {
+            if (!llmHost.lastError().empty()) {
+                lastToast = llmHost.lastError();
+            } else {
+                lastToast = "Ready";
+            }
+        }
+        session.tick(nowMs);
+
+        // Process 3DS touch & physical button input for OpenUI widgets
+        renderer.handleInput(input, session, canvas);
+
+        // Update live loading status (Connecting -> Thinking -> Searching the web -> Streaming OpenUI)
+        bool isLoading = llmHost.isStreaming() || streamer.active();
+        std::string loadMsg = llmHost.isStreaming() ? llmHost.activityStatus() : "Streaming OpenUI...";
+        renderer.setLoadingState(isLoading, loadMsg, liveAiMode ? activePrompt : demos[demoIdx].name);
+
+        // Update Top Screen status bar
+        std::string leftStatus = liveAiMode ? "Live AI" : demos[demoIdx].name;
+        if (llmHost.isStreaming() && !llmHost.activityStatus().empty()) {
+            leftStatus += " - " + llmHost.activityStatus();
+        } else if (!lastToast.empty()) {
+            leftStatus += " - " + lastToast;
+        }
+        char rightBuf[48];
+        if (liveAiMode) {
+            std::snprintf(rightBuf, sizeof(rightBuf), "Turn %zu | [SEL] URL",
+                          (llmHost.history().size() + 1) / 2);
+        } else {
+            std::snprintf(rightBuf, sizeof(rightBuf), "[L/R] %zu/%zu [X]Stream",
+                          demoIdx + 1, demos.size());
+        }
+        renderer.setStatusBanner(leftStatus, rightBuf);
+
+        // Render Top (Stereoscopic 3D + Gyro Parallax) + Bottom (Touch Control Deck)
+        renderer.renderFrame(canvas, session, input.slider3D,
+                             hardware.smoothedTiltX(), hardware.smoothedTiltY());
+    }
+
+    llmHost.cancel();
+    hardware.shutdown();
+    canvas.shutdown();
+    HttpStreamClient::shutdownNetwork();
+    return 0;
+}

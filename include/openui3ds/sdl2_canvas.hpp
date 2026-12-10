@@ -1,0 +1,65 @@
+#pragma once
+
+#include "openui3ds/canvas.hpp"
+
+#ifndef __3DS__
+#include <SDL.h>
+#include <string>
+
+namespace openui3ds {
+
+// Desktop Nintendo 3DS Dual-Screen Simulator Canvas using SDL2.
+// Renders exact 400x240 Top Screen + 320x240 Bottom Screen at 2x scale so developers
+// can build, test, and record demos on macOS/Linux without needing physical hardware.
+class SDL2Canvas : public Canvas {
+public:
+    explicit SDL2Canvas(int scale = 2);
+    ~SDL2Canvas() override;
+
+    bool init() override;
+    void shutdown() override;
+
+    void pollInput(InputState& out) override;
+
+    void beginFrame() override;
+    void beginScreen(ScreenTarget target, Color clearColor) override;
+    void endFrame() override;
+
+    void drawRect(float x, float y, float w, float h, Color color, float depth = 0.0f) override;
+    void drawRectOutline(float x, float y, float w, float h, float thickness, Color color, float depth = 0.0f) override;
+    void drawLine(float x1, float y1, float x2, float y2, float thickness, Color color, float depth = 0.0f) override;
+    void drawCircle(float cx, float cy, float radius, Color color, float depth = 0.0f) override;
+    void drawTriangle(float x0, float y0, float x1, float y1, float x2, float y2, Color color, float depth = 0.0f) override;
+
+    float measureTextWidth(const std::string& text, float scale) override;
+    float measureTextHeight(float scale) override;
+    void drawText(float x, float y, float scale, Color color, const std::string& text, float depth = 0.0f) override;
+
+    void setClip(const Rect& r) override;
+    void clearClip() override;
+
+    bool openKeyboard(const std::string& hint, const std::string& initial, std::string& outText) override;
+    uint64_t nowMs() const override;
+
+    // Optional headless PNG/BMP screenshot export for automated visual verification
+    bool saveScreenshotBMP(const std::string& path);
+
+private:
+    int scale_ = 2;
+    SDL_Window* window_ = nullptr;
+    SDL_Renderer* renderer_ = nullptr;
+    SDL_Texture* topLeftTex_ = nullptr;
+    SDL_Texture* topRightTex_ = nullptr;
+    SDL_Texture* bottomTex_ = nullptr;
+    ScreenTarget activeTarget_ = ScreenTarget::TopLeft;
+    bool initialized_ = false;
+    float simSlider3D_ = 0.0f;
+    bool prevMouseDown_ = false;
+    float lastTouchX_ = 0.0f;
+    float lastTouchY_ = 0.0f;
+
+    void drawGlyph5x7(float x, float y, float pixelSize, Color color, char c);
+};
+
+} // namespace openui3ds
+#endif

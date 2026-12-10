@@ -1,0 +1,1157 @@
+#include "openui/evaluator.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <unordered_set>
+
+namespace openui {
+
+namespace {
+
+// Read a dot-separated field path from a Value (e.g. "customer.name")
+Value readDotPath(const Value& target, const std::string& path) {
+    if (path.empty()) return target;
+    Value cur = target;
+    size_t pos = 0;
+    while (pos <= path.size()) {
+        size_t dot = path.find('.', pos);
+        std::string part = (dot == std::string::npos) ? path.substr(pos) : path.substr(pos, dot - pos);
+        if (cur.isObject()) {
+            const Value* f = cur.getField(part);
+            cur = f ? *f : Value::makeNull();
+        } else if (cur.isArray() && cur.arrVal) {
+            Array plucked;
+            plucked.reserve(cur.arrVal->size());
+            for (const auto& elem : *cur.arrVal) {
+                if (elem.isObject()) {
+                    const Value* f = elem.getField(part);
+                    plucked.push_back(f ? *f : Value::makeNull());
+                } else if (elem.isArray() && elem.arrVal) {
+                    char* endPtr = nullptr;
+                    long idx = std::strtol(part.c_str(), &endPtr, 10);
+                    if (endPtr && *endPtr == '\0' && idx >= 0 && static_cast<size_t>(idx) < elem.arrVal->size()) {
+                        plucked.push_back((*elem.arrVal)[static_cast<size_t>(idx)]);
+                    } else {
+                        plucked.push_back(Value::makeNull());
+                    }
+                } else {
+                    plucked.push_back(Value::makeNull());
+                }
+            }
+            cur = Value::makeArray(std::move(plucked));
+        } else {
+            return Value::makeNull();
+        }
+        if (dot == std::string::npos) break;
+        pos = dot + 1;
+    }
+    return cur;
+}
+
+// Apply unary math op recursively to numbers or nested arrays (spec 3.4)
+template <typename Fn>
+Value applyMathOp(const Value& v, Fn fn) {
+    if (v.isArray() && v.arrVal) {
+        Array out;
+        out.reserve(v.arrVal->size());
+        for (const auto& item : *v.arrVal) {
+            out.push_back(applyMathOp(item, fn));
+        }
+        return Value::makeArray(std::move(out));
+    }
+    return Value::makeNumber(fn(v.toNumber()));
+}
+
+// JS Math.round (half rounds toward +infinity)
+double jsRound(double x, int decimals) {
+    if (std::isnan(x) || std::isinf(x)) return 0.0;
+    if (decimals <= 0) {
+        return std::floor(x + 0.5);
+    }
+    double factor = std::pow(10.0, decimals);
+    return std::floor(x * factor + 0.5) / factor;
+}
+
+// Decode next UTF-8 codepoint and return (base ASCII lower char, codepoint) for localeCompare
+static std::pair<unsigned int, unsigned int> nextSortKey(const std::string& s, size_t& i) {
+    unsigned char b0 = static_cast<unsigned char>(s[i]);
+    unsigned int cp = b0;
+    if (b0 < 0x80) {
+        i += 1;
+    } else if ((b0 & 0xE0) == 0xC0 && i + 1 < s.size()) {
+        cp = ((b0 & 0x1F) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3F);
+        i += 2;
+    } else if ((b0 & 0xF0) == 0xE0 && i + 2 < s.size()) {
+        cp = ((b0 & 0x0F) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3F) << 6) |
+             (static_cast<unsigned char>(s[i + 2]) & 0x3F);
+        i += 3;
+    } else {
+        i += 1;
+    }
+    unsigned int base = cp;
+    if (cp >= 'A' && cp <= 'Z') base = cp + ('a' - 'A');
+    else if ((cp >= 0xC0 && cp <= 0xC5) || (cp >= 0xE0 && cp <= 0xE5)) base = 'a';
+    else if (cp == 0xC7 || cp == 0xE7) base = 'c';
+    else if ((cp >= 0xC8 && cp <= 0xCB) || (cp >= 0xE8 && cp <= 0xEB)) base = 'e';
+    else if ((cp >= 0xCC && cp <= 0xCF) || (cp >= 0xEC && cp <= 0xEF)) base = 'i';
+    else if (cp == 0xD1 || cp == 0xF1) base = 'n';
+    else if ((cp >= 0xD2 && cp <= 0xD6) || (cp >= 0xF2 && cp <= 0xF6)) base = 'o';
+    else if ((cp >= 0xD9 && cp <= 0xDC) || (cp >= 0xF9 && cp <= 0xFC)) base = 'u';
+    else if (cp == 0xDD || cp == 0xFD || cp == 0xFF) base = 'y';
+    return {base, cp};
+}
+
+// Case-insensitive locale-like compare matching JS localeCompare ('a' < 'B', 'é' < 'Z')
+int jsLocaleCompare(const std::string& a, const std::string& b) {
+    size_t ia = 0, ib = 0;
+    while (ia < a.size() && ib < b.size()) {
+        auto ka = nextSortKey(a, ia);
+        auto kb = nextSortKey(b, ib);
+        if (ka.first != kb.first) return (ka.first < kb.first) ? -1 : 1;
+    }
+    if (ia < a.size() || ib < b.size()) return (ia >= a.size()) ? -1 : 1;
+
+    // Secondary pass: exact codepoint / case tie-break (lowercase before uppercase)
+    ia = 0; ib = 0;
+    while (ia < a.size() && ib < b.size()) {
+        auto ka = nextSortKey(a, ia);
+        auto kb = nextSortKey(b, ib);
+        if (ka.second != kb.second) {
+            bool aLower = (ka.second >= 'a' && ka.second <= 'z');
+            bool bLower = (kb.second >= 'a' && kb.second <= 'z');
+            if (aLower != bLower) return aLower ? -1 : 1;
+            return (ka.second < kb.second) ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+class Evaluator {
+public:
+    Evaluator(const EvalContext& ctx, EvalResult* result,
+              const std::unordered_map<std::string, Value>* initLocals = nullptr)
+        : ctx_(ctx), result_(result) {
+        if (initLocals) localsStack_.push_back(*initLocals);
+    }
+
+    std::unordered_map<std::string, Value> computeStateDefaults() {
+        std::unordered_map<std::string, Value> defaults;
+        if (!ctx_.program) return defaults;
+
+        // Evaluate state declarations in declaration order (spec 5.1)
+        evaluatingDefaults_ = true;
+        defaultsSoFar_ = &defaults;
+        for (const auto& id : ctx_.program->statementOrder) {
+            auto it = ctx_.program->statements.find(id);
+            if (it == ctx_.program->statements.end()) continue;
+            if (it->second.kind == StatementKind::State) {
+                currentStmtId_ = id;
+                Value val = evalExpr(it->second.expr, false);
+                if (val.isUnresolved()) val = Value::makeNull();
+                defaults[id] = std::move(val);
+            }
+        }
+        evaluatingDefaults_ = false;
+        defaultsSoFar_ = nullptr;
+        return defaults;
+    }
+
+    Value evalEntry() {
+        if (!ctx_.program || ctx_.program->entryId.empty()) return Value::makeNull();
+        currentStmtId_ = ctx_.program->entryId;
+        Value v = evalRef(ctx_.program->entryId, true);
+        if (!v.isComponent()) {
+            if (!ctx_.isStreaming && ctx_.program->hasRootStmt) {
+                OpenUIError err;
+                err.source = "runtime";
+                err.code = "no-root";
+                err.statementId = ctx_.program->entryId;
+                err.message = "root statement did not evaluate to a component";
+                addError(std::move(err));
+            }
+            return Value::makeNull();
+        }
+        return v;
+    }
+
+    Value evalExpr(const ExprPtr& expr, bool valuePos) {
+        if (!expr) return Value::makeNull();
+
+        switch (expr->kind) {
+            case ExprKind::Null:
+                return Value::makeNull();
+            case ExprKind::Bool:
+                return Value::makeBool(expr->boolVal);
+            case ExprKind::Number:
+                return Value::makeNumber(expr->numVal);
+            case ExprKind::String:
+                return Value::makeString(expr->strVal);
+
+            case ExprKind::StateRef:
+                return readState(expr->strVal);
+
+            case ExprKind::Ref:
+                return evalRef(expr->strVal, valuePos);
+
+            case ExprKind::BindingAssign: {
+                // $var = expr -> return BindingRef
+                return Value::makeBinding(expr->strVal);
+            }
+
+            case ExprKind::Array: {
+                Array arr;
+                arr.reserve(expr->args.size());
+                for (const auto& elem : expr->args) {
+                    bool isExplicitNull = (elem && elem->kind == ExprKind::Null);
+                    Value ev = evalExpr(elem, true);
+                    if (ev.isUnresolved()) {
+                        // Spec 2.3 & 4.5: unresolved references in arrays are omitted
+                        continue;
+                    }
+                    if (!isExplicitNull && elem && elem->kind == ExprKind::Call && ev.isNull()) {
+                        // Spec 8.4: invalid components inside arrays are omitted
+                        continue;
+                    }
+                    arr.push_back(std::move(ev));
+                }
+                return Value::makeArray(std::move(arr));
+            }
+
+            case ExprKind::Object: {
+                Object obj;
+                obj.reserve(expr->entries.size());
+                for (const auto& kv : expr->entries) {
+                    Value v = evalExpr(kv.second, false);
+                    if (v.isUnresolved()) v = Value::makeNull();
+                    // Overwrite duplicate keys while preserving order
+                    bool found = false;
+                    for (auto& existing : obj) {
+                        if (existing.first == kv.first) {
+                            existing.second = std::move(v);
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) obj.emplace_back(kv.first, std::move(v));
+                }
+                return Value::makeObject(std::move(obj));
+            }
+
+            case ExprKind::Unary: {
+                Value rhs = evalExpr(expr->right, false);
+                if (expr->strVal == "!") {
+                    return Value::makeBool(!rhs.toBoolean());
+                }
+                if (expr->strVal == "-") {
+                    double n = rhs.toNumber();
+                    return Value::makeNumber(n == 0.0 ? 0.0 : -n);
+                }
+                return Value::makeNull();
+            }
+
+            case ExprKind::Binary:
+                return evalBinary(expr);
+
+            case ExprKind::Ternary: {
+                Value cond = evalExpr(expr->left, false);
+                return cond.toBoolean() ? evalExpr(expr->right, valuePos)
+                                        : evalExpr(expr->third, valuePos);
+            }
+
+            case ExprKind::Member: {
+                Value obj = evalExpr(expr->left, false);
+                if (obj.isNull()) return Value::makeNull();
+                if (obj.isArray() && obj.arrVal) {
+                    if (expr->strVal == "length") {
+                        return Value::makeNumber(static_cast<double>(obj.arrVal->size()));
+                    }
+                    return readDotPath(obj, expr->strVal);
+                }
+                if (obj.isObject()) {
+                    const Value* f = obj.getField(expr->strVal);
+                    return f ? *f : Value::makeNull();
+                }
+                return Value::makeNull();
+            }
+
+            case ExprKind::Index: {
+                Value obj = evalExpr(expr->left, false);
+                Value idx = evalExpr(expr->right, false);
+                if (obj.isNull() || idx.isNull()) return Value::makeNull();
+                if (obj.isArray() && obj.arrVal) {
+                    int i = static_cast<int>(idx.toNumber());
+                    if (i < 0 || static_cast<size_t>(i) >= obj.arrVal->size()) return Value::makeNull();
+                    return (*obj.arrVal)[static_cast<size_t>(i)];
+                }
+                if (obj.isObject()) {
+                    const Value* f = obj.getField(idx.toDisplayString());
+                    return f ? *f : Value::makeNull();
+                }
+                return Value::makeNull();
+            }
+
+            case ExprKind::Call:
+                return evalComponentOrReservedCall(expr, valuePos);
+
+            case ExprKind::FuncCall:
+                return evalFuncOrActionCall(expr);
+        }
+        return Value::makeNull();
+    }
+
+    void collectOrphans() {
+        if (!ctx_.program || !result_) return;
+        if (ctx_.program->entryId.empty()) return; // Spec 2.3: no orphans when no entry
+
+        std::unordered_set<std::string> reachable;
+        std::vector<std::string> stack;
+        stack.push_back(ctx_.program->entryId);
+        // Statements referenced by queries and mutations are also reachable (spec 2.3)
+        for (const auto& id : ctx_.program->statementOrder) {
+            auto it = ctx_.program->statements.find(id);
+            if (it != ctx_.program->statements.end() &&
+                (it->second.kind == StatementKind::Query || it->second.kind == StatementKind::Mutation)) {
+                stack.push_back(id);
+            }
+        }
+
+        while (!stack.empty()) {
+            std::string cur = std::move(stack.back());
+            stack.pop_back();
+            if (!reachable.insert(cur).second) continue;
+            auto it = ctx_.program->statements.find(cur);
+            if (it == ctx_.program->statements.end()) continue;
+            collectRefsInExpr(it->second.expr, stack);
+        }
+
+        for (const auto& id : ctx_.program->statementOrder) {
+            auto it = ctx_.program->statements.find(id);
+            if (it == ctx_.program->statements.end()) continue;
+            if (it->second.kind != StatementKind::Value) continue;
+            if (reachable.find(id) == reachable.end()) {
+                result_->orphans.insert(id);
+            }
+        }
+    }
+
+private:
+    const EvalContext& ctx_;
+    EvalResult* result_ = nullptr;
+    std::vector<std::unordered_map<std::string, Value>> localsStack_;
+    std::unordered_set<std::string> evalStack_;
+    std::string currentStmtId_;
+    bool evaluatingDefaults_ = false;
+    const std::unordered_map<std::string, Value>* defaultsSoFar_ = nullptr;
+
+    void addError(OpenUIError err) {
+        if (result_) result_->errors.push_back(std::move(err));
+    }
+
+    void collectRefsInExpr(const ExprPtr& e, std::vector<std::string>& out) const {
+        if (!e) return;
+        if (e->kind == ExprKind::Ref) {
+            out.push_back(e->strVal);
+            return;
+        }
+        for (const auto& a : e->args) collectRefsInExpr(a, out);
+        for (const auto& kv : e->entries) collectRefsInExpr(kv.second, out);
+        collectRefsInExpr(e->left, out);
+        collectRefsInExpr(e->right, out);
+        collectRefsInExpr(e->third, out);
+    }
+
+    Value readState(const std::string& stateName) {
+        if (evaluatingDefaults_ && defaultsSoFar_) {
+            auto it = defaultsSoFar_->find(stateName);
+            return (it != defaultsSoFar_->end()) ? it->second : Value::makeNull();
+        }
+        if (ctx_.stateStore) {
+            auto it = ctx_.stateStore->find(stateName);
+            if (it != ctx_.stateStore->end()) return it->second;
+        }
+        if (result_) {
+            auto it = result_->stateDefaults.find(stateName);
+            if (it != result_->stateDefaults.end()) return it->second;
+        }
+        return Value::makeNull();
+    }
+
+    Value evalRef(const std::string& name, bool valuePos) {
+        // Check @Each local scopes (innermost first)
+        for (int i = static_cast<int>(localsStack_.size()) - 1; i >= 0; --i) {
+            auto it = localsStack_[static_cast<size_t>(i)].find(name);
+            if (it != localsStack_[static_cast<size_t>(i)].end()) {
+                return it->second;
+            }
+        }
+
+        if (!ctx_.program) return Value::makeUnresolved();
+        auto it = ctx_.program->statements.find(name);
+        if (it == ctx_.program->statements.end()) {
+            if (result_) result_->unresolved.insert(name);
+            return Value::makeUnresolved();
+        }
+
+        // Cycle detection (spec 2.3)
+        if (evalStack_.count(name)) {
+            if (result_) result_->unresolved.insert(name);
+            return Value::makeUnresolved();
+        }
+
+        const Statement& st = it->second;
+        if (st.kind == StatementKind::Query) {
+            if (evaluatingDefaults_) return Value::makeNull();
+            if (ctx_.queryResults) {
+                auto qit = ctx_.queryResults->find(name);
+                if (qit != ctx_.queryResults->end()) return qit->second;
+            }
+            // Return default value (3rd argument of Query)
+            if (st.expr && st.expr->args.size() >= 3) {
+                evalStack_.insert(name);
+                Value defVal = evalExpr(st.expr->args[2], false);
+                evalStack_.erase(name);
+                return defVal.isUnresolved() ? Value::makeNull() : defVal;
+            }
+            return Value::makeNull();
+        }
+
+        if (st.kind == StatementKind::Mutation) {
+            if (evaluatingDefaults_) return Value::makeNull();
+            if (ctx_.mutationResults) {
+                auto mit = ctx_.mutationResults->find(name);
+                if (mit != ctx_.mutationResults->end()) return mit->second;
+            }
+            Value idle = Value::makeObject({
+                {"status", Value::makeString("idle")},
+                {"data", Value::makeNull()},
+                {"error", Value::makeNull()}
+            });
+            return idle;
+        }
+
+        evalStack_.insert(name);
+        std::string prevStmt = currentStmtId_;
+        currentStmtId_ = name;
+        Value v = evalExpr(st.expr, valuePos);
+        currentStmtId_ = prevStmt;
+        evalStack_.erase(name);
+        return v;
+    }
+
+    Value evalBinary(const ExprPtr& expr) {
+        const std::string& op = expr->strVal;
+        // Short-circuit && and ||
+        if (op == "&&") {
+            Value l = evalExpr(expr->left, false);
+            return l.toBoolean() ? evalExpr(expr->right, false) : l;
+        }
+        if (op == "||") {
+            Value l = evalExpr(expr->left, false);
+            return l.toBoolean() ? l : evalExpr(expr->right, false);
+        }
+
+        Value l = evalExpr(expr->left, false);
+        Value r = evalExpr(expr->right, false);
+
+        if (op == "==") return Value::makeBool(jsLooseEquals(l, r));
+        if (op == "!=") return Value::makeBool(!jsLooseEquals(l, r));
+
+        if (op == "+") {
+            if (l.isString() || r.isString()) {
+                return Value::makeString(l.toDisplayString() + r.toDisplayString());
+            }
+            return Value::makeNumber(l.toNumber() + r.toNumber());
+        }
+
+        double ln = l.toNumber();
+        double rn = r.toNumber();
+        if (op == "-") return Value::makeNumber(ln - rn);
+        if (op == "*") return Value::makeNumber(ln * rn);
+        if (op == "/") return Value::makeNumber(rn == 0.0 ? 0.0 : ln / rn);
+        if (op == "%") return Value::makeNumber(rn == 0.0 ? 0.0 : std::fmod(ln, rn));
+        if (op == ">") return Value::makeBool(ln > rn);
+        if (op == "<") return Value::makeBool(ln < rn);
+        if (op == ">=") return Value::makeBool(ln >= rn);
+        if (op == "<=") return Value::makeBool(ln <= rn);
+        return Value::makeNull();
+    }
+
+    bool matchesPropType(const Value& val, const PropSchema& ps, bool isStreaming) const {
+        if (val.isNull()) return true; // null handled separately for required
+        switch (ps.type) {
+            case PropType::Any:
+                return true;
+            case PropType::String:
+                if (!val.isString()) return false;
+                if (!isStreaming && !ps.enumValues.empty()) {
+                    for (const auto& ev : ps.enumValues) {
+                        if (ev == val.strVal) return true;
+                    }
+                    return false;
+                }
+                return true;
+            case PropType::Number:
+                return val.isNumber();
+            case PropType::Boolean:
+                return val.isBool();
+            case PropType::Array:
+                return val.isArray();
+            case PropType::Object:
+                return val.isObject();
+            case PropType::Component:
+                return val.isComponent();
+            case PropType::Action:
+                // Spec 6.3: ActionExpression accepts Action or plain list of Actions
+                return val.isAction() || val.isArray();
+        }
+        return true;
+    }
+
+    Value evalComponentOrReservedCall(const ExprPtr& expr, bool valuePos) {
+        const std::string& name = expr->strVal;
+
+        // Reserved Action([...]) form
+        if (name == "Action") {
+            ActionList list;
+            if (!expr->args.empty()) {
+                Value arg0 = evalExpr(expr->args[0], false);
+                if (arg0.isArray() && arg0.arrVal) {
+                    for (const auto& item : *arg0.arrVal) {
+                        if (item.isAction() && item.actVal) {
+                            for (const auto& a : item.actVal->actions) {
+                                list.actions.push_back(a);
+                            }
+                        }
+                    }
+                } else if (arg0.isAction() && arg0.actVal) {
+                    list.actions = arg0.actVal->actions;
+                }
+            }
+            return Value::makeAction(std::move(list));
+        }
+
+        // Inline Query / Mutation (spec 2.1)
+        if (name == "Query" || name == "Mutation") {
+            if (valuePos) {
+                OpenUIError err;
+                err.source = "parser";
+                err.code = "inline-reserved";
+                err.statementId = currentStmtId_;
+                err.component = name;
+                err.message = name + " must be a top-level statement, not inline";
+                addError(std::move(err));
+                return Value::makeUnresolved();
+            }
+            return Value::makeNull();
+        }
+
+        // Look up component in library
+        const ComponentSchema* schema = ctx_.library ? ctx_.library->findComponent(name) : nullptr;
+        if (!schema) {
+            OpenUIError err;
+            err.source = "parser";
+            err.code = "unknown-component";
+            err.statementId = currentStmtId_;
+            err.component = name;
+            err.message = "Unknown component " + name;
+            if (ctx_.library) {
+                std::string avail = "Available components: ";
+                for (size_t i = 0; i < ctx_.library->componentOrder.size(); ++i) {
+                    if (i > 0) avail += ", ";
+                    avail += ctx_.library->componentOrder[i];
+                }
+                err.hint = std::move(avail);
+            }
+            addError(std::move(err));
+            return Value::makeUnresolved();
+        }
+
+        ComponentInstance ci;
+        ci.type = name;
+        ci.statementId = currentStmtId_;
+
+        // Excess arguments check
+        if (expr->args.size() > schema->props.size()) {
+            OpenUIError err;
+            err.source = "parser";
+            err.code = "excess-args";
+            err.statementId = currentStmtId_;
+            err.component = name;
+            err.message = name + " takes at most " + std::to_string(schema->props.size()) + " arguments";
+            err.hint = schema->buildHint();
+            addError(std::move(err));
+        }
+
+        for (size_t i = 0; i < schema->props.size(); ++i) {
+            const PropSchema& ps = schema->props[i];
+            if (i >= expr->args.size()) {
+                if (ps.required) {
+                    if (ps.hasDefault) {
+                        ci.props.emplace_back(ps.name, ps.defaultValue);
+                    } else if (!ctx_.isStreaming) {
+                        OpenUIError err;
+                        err.source = "parser";
+                        err.code = "missing-required";
+                        err.statementId = currentStmtId_;
+                        err.component = name;
+                        err.path = "/" + ps.name;
+                        err.message = "missing required field \"/" + ps.name + "\"";
+                        err.hint = schema->buildHint();
+                        addError(std::move(err));
+                        return Value::makeUnresolved(); // drop component
+                    } else {
+                        return Value::makeUnresolved();
+                    }
+                } else if (ps.hasDefault) {
+                    ci.props.emplace_back(ps.name, ps.defaultValue);
+                }
+                continue;
+            }
+
+            const ExprPtr& argExpr = expr->args[i];
+
+            // Two-way binding for bindable props (spec 5.2)
+            if (ps.bindable && argExpr && argExpr->kind == ExprKind::StateRef) {
+                ci.props.emplace_back(ps.name, Value::makeBinding(argExpr->strVal));
+                continue;
+            }
+
+            Value argVal = evalExpr(argExpr, true);
+
+            if (argVal.isUnresolved()) {
+                if (ps.required) {
+                    if (ps.hasDefault) {
+                        ci.props.emplace_back(ps.name, ps.defaultValue);
+                    } else if (!ctx_.isStreaming) {
+                        OpenUIError err;
+                        err.source = "parser";
+                        err.code = "null-required";
+                        err.statementId = currentStmtId_;
+                        err.component = name;
+                        err.path = "/" + ps.name;
+                        err.message = "required field \"/" + ps.name + "\" is unresolved/null";
+                        err.hint = schema->buildHint();
+                        addError(std::move(err));
+                        return Value::makeUnresolved();
+                    } else {
+                        // Streaming: unresolved required prop suppresses error, drops component for now
+                        return Value::makeUnresolved();
+                    }
+                }
+                continue;
+            }
+
+            if (argVal.isNull()) {
+                if (ps.required) {
+                    if (ps.hasDefault) {
+                        ci.props.emplace_back(ps.name, ps.defaultValue);
+                    } else {
+                        if (!ctx_.isStreaming) {
+                            OpenUIError err;
+                            err.source = "parser";
+                            err.code = "null-required";
+                            err.statementId = currentStmtId_;
+                            err.component = name;
+                            err.path = "/" + ps.name;
+                            err.message = "required field \"/" + ps.name + "\" is null";
+                            err.hint = schema->buildHint();
+                            addError(std::move(err));
+                        }
+                        return Value::makeUnresolved();
+                    }
+                }
+                continue;
+            }
+
+            if (!matchesPropType(argVal, ps, ctx_.isStreaming)) {
+                OpenUIError err;
+                err.source = "parser";
+                err.code = "type-mismatch";
+                err.statementId = currentStmtId_;
+                err.component = name;
+                err.path = "/" + ps.name;
+                err.message = "type mismatch for field \"/" + ps.name + "\"";
+                err.hint = schema->buildHint();
+                addError(std::move(err));
+
+                if (ps.hasDefault) {
+                    ci.props.emplace_back(ps.name, ps.defaultValue);
+                } else if (ps.required) {
+                    return Value::makeUnresolved(); // drop component
+                }
+                continue;
+            }
+
+            // Validate component-only array items (spec 8.4)
+            if (ps.type == PropType::Array && ps.itemComponentOnly && argVal.isArray() && argVal.arrVal) {
+                Array filtered;
+                filtered.reserve(argVal.arrVal->size());
+                for (const auto& item : *argVal.arrVal) {
+                    if (item.isNull()) {
+                        filtered.push_back(item); // explicit null kept
+                    } else if (item.isComponent()) {
+                        filtered.push_back(item);
+                    } else {
+                        OpenUIError err;
+                        err.source = "parser";
+                        err.code = "type-mismatch";
+                        err.statementId = currentStmtId_;
+                        err.component = name;
+                        err.path = "/" + ps.name;
+                        err.message = "array item in \"/" + ps.name + "\" must be a component";
+                        err.hint = schema->buildHint();
+                        addError(std::move(err));
+                    }
+                }
+                argVal = Value::makeArray(std::move(filtered));
+            }
+
+            ci.props.emplace_back(ps.name, std::move(argVal));
+        }
+
+        return Value::makeComponent(std::move(ci));
+    }
+
+    Value evalFuncOrActionCall(const ExprPtr& expr) {
+        const std::string& name = expr->strVal;
+
+        // @Action([...]) alias
+        if (name == "Action") {
+            return evalComponentOrReservedCall(expr, false);
+        }
+
+        // Built-in Actions (spec 6.3)
+        if (isBuiltinAction(name)) {
+            if (evaluatingDefaults_) return Value::makeNull();
+            ActionCall ac;
+            ac.name = name;
+            if (name == "Set") {
+                if (expr->args.size() >= 1 && expr->args[0]) {
+                    std::string target = expr->args[0]->strVal;
+                    ac.rawTargets.push_back(target);
+                    ac.args.push_back(Value::makeString(target));
+                }
+                if (expr->args.size() >= 2) {
+                    Value v = evalExpr(expr->args[1], false);
+                    ac.args.push_back(v.isUnresolved() ? Value::makeNull() : std::move(v));
+                }
+            } else if (name == "Reset") {
+                for (const auto& a : expr->args) {
+                    if (a) {
+                        ac.rawTargets.push_back(a->strVal);
+                        ac.args.push_back(Value::makeString(a->strVal));
+                    }
+                }
+            } else if (name == "Run") {
+                if (!expr->args.empty() && expr->args[0]) {
+                    ac.rawTargets.push_back(expr->args[0]->strVal);
+                    ac.args.push_back(Value::makeString(expr->args[0]->strVal));
+                }
+            } else if (name == "ToAssistant") {
+                if (expr->args.size() >= 1) {
+                    Value msg = evalExpr(expr->args[0], false);
+                    ac.args.push_back(msg.isUnresolved() ? Value::makeNull() : std::move(msg));
+                }
+                if (expr->args.size() >= 2) {
+                    Value ctxVal = evalExpr(expr->args[1], false);
+                    if (!ctxVal.isNull()) ac.args.push_back(std::move(ctxVal));
+                }
+            } else if (name == "OpenUrl") {
+                if (expr->args.size() >= 1) {
+                    Value url = evalExpr(expr->args[0], false);
+                    ac.args.push_back(url.isUnresolved() ? Value::makeNull() : std::move(url));
+                }
+            }
+            return Value::makeAction(ActionList{{std::move(ac)}});
+        }
+
+        // Built-in Functions (spec 3.4 & 3.5)
+        if (isBuiltinFunction(name)) {
+            return evalBuiltinFunction(name, expr->args);
+        }
+
+        // Custom Actions from library
+        if (ctx_.library) {
+            if (const ActionSchema* as = ctx_.library->findAction(name)) {
+                if (evaluatingDefaults_) return Value::makeNull();
+                ActionCall ac;
+                ac.name = name;
+                for (size_t i = 0; i < as->params.size(); ++i) {
+                    const PropSchema& ps = as->params[i];
+                    if (i < expr->args.size()) {
+                        Value v = evalExpr(expr->args[i], false);
+                        if (!v.isNull() && !matchesPropType(v, ps, ctx_.isStreaming)) {
+                            OpenUIError err;
+                            err.source = "parser";
+                            err.code = "type-mismatch";
+                            err.statementId = currentStmtId_;
+                            err.message = "Invalid argument for action @" + name;
+                            addError(std::move(err));
+                            return Value::makeNull();
+                        }
+                        ac.args.push_back(v.isUnresolved() ? Value::makeNull() : std::move(v));
+                    } else if (ps.hasDefault) {
+                        ac.args.push_back(ps.defaultValue);
+                    } else if (ps.required) {
+                        return Value::makeNull();
+                    }
+                }
+                return Value::makeAction(ActionList{{std::move(ac)}});
+            }
+
+            // Custom Functions from library (spec 3.6)
+            if (const FunctionSchema* fs = ctx_.library->findFunction(name)) {
+                if (evaluatingDefaults_) return Value::makeNull();
+                if (expr->args.size() > fs->params.size()) {
+                    OpenUIError err;
+                    err.source = "parser";
+                    err.code = "excess-args";
+                    err.statementId = currentStmtId_;
+                    err.message = "Too many arguments for @" + name;
+                    addError(std::move(err));
+                }
+                Object paramObj;
+                for (size_t i = 0; i < fs->params.size(); ++i) {
+                    const PropSchema& ps = fs->params[i];
+                    if (i >= expr->args.size()) {
+                        if (ps.hasDefault) {
+                            paramObj.emplace_back(ps.name, ps.defaultValue);
+                        } else if (ps.required) {
+                            if (!ctx_.isStreaming) {
+                                OpenUIError err;
+                                err.source = "parser";
+                                err.code = "missing-required";
+                                err.statementId = currentStmtId_;
+                                err.message = "Missing required argument " + ps.name + " for @" + name;
+                                addError(std::move(err));
+                            }
+                            return Value::makeNull();
+                        }
+                        continue;
+                    }
+                    Value av = evalExpr(expr->args[i], false);
+                    if (av.isNull()) {
+                        if (ps.hasDefault) {
+                            paramObj.emplace_back(ps.name, ps.defaultValue);
+                        } else if (ps.required) {
+                            if (expr->args[i] && expr->args[i]->kind == ExprKind::Null && !ctx_.isStreaming) {
+                                OpenUIError err;
+                                err.source = "parser";
+                                err.code = "null-required";
+                                err.statementId = currentStmtId_;
+                                err.message = "Null required argument " + ps.name + " for @" + name;
+                                addError(std::move(err));
+                            }
+                            return Value::makeNull();
+                        }
+                        continue;
+                    }
+                    if (!matchesPropType(av, ps, ctx_.isStreaming)) {
+                        if (!ctx_.isStreaming) {
+                            OpenUIError err;
+                            err.source = "parser";
+                            err.code = "type-mismatch";
+                            err.statementId = currentStmtId_;
+                            err.message = "Type mismatch for argument " + ps.name + " of @" + name;
+                            addError(std::move(err));
+                        }
+                        if (ps.hasDefault) {
+                            paramObj.emplace_back(ps.name, ps.defaultValue);
+                        } else if (ps.required) {
+                            return Value::makeNull();
+                        }
+                        continue;
+                    }
+                    paramObj.emplace_back(ps.name, std::move(av));
+                }
+                if (fs->impl) {
+                    std::string fnErr;
+                    Value ret = fs->impl(paramObj, fnErr);
+                    if (!fnErr.empty()) {
+                        OpenUIError err;
+                        err.source = "runtime";
+                        err.code = "runtime-error";
+                        err.statementId = currentStmtId_;
+                        err.message = fnErr;
+                        addError(std::move(err));
+                        return Value::makeNull();
+                    }
+                    return ret;
+                }
+                return Value::makeNull();
+            }
+        }
+
+        // Unknown @Function (spec 3.6)
+        OpenUIError err;
+        err.source = "parser";
+        err.code = "unknown-function";
+        err.statementId = currentStmtId_;
+        err.message = "Unknown function @" + name;
+        addError(std::move(err));
+        return Value::makeNull();
+    }
+
+    Value evalBuiltinFunction(const std::string& name, const std::vector<ExprPtr>& args) {
+        // @Each(array, varName, template) — deferred template evaluation (spec 3.5)
+        if (name == "Each") {
+            if (args.size() < 3) return Value::makeArray();
+            Value arrVal = evalExpr(args[0], false);
+            if (!arrVal.isArray() || !arrVal.arrVal) return Value::makeArray();
+            Value varNameVal = evalExpr(args[1], false);
+            std::string varName = varNameVal.toDisplayString();
+
+            Array out;
+            out.reserve(arrVal.arrVal->size());
+            for (const auto& elem : *arrVal.arrVal) {
+                std::unordered_map<std::string, Value> scope;
+                scope[varName] = elem;
+                localsStack_.push_back(std::move(scope));
+                Value rendered = evalExpr(args[2], true);
+                localsStack_.pop_back();
+                if (!rendered.isUnresolved()) {
+                    out.push_back(std::move(rendered));
+                }
+            }
+            return Value::makeArray(std::move(out));
+        }
+
+        // Evaluate arguments eagerly for all other built-ins
+        std::vector<Value> ev;
+        ev.reserve(args.size());
+        for (const auto& a : args) {
+            Value v = evalExpr(a, false);
+            ev.push_back(v.isUnresolved() ? Value::makeNull() : std::move(v));
+        }
+
+        if (name == "Count") {
+            if (ev.empty() || !ev[0].isArray() || !ev[0].arrVal) return Value::makeNumber(0);
+            return Value::makeNumber(static_cast<double>(ev[0].arrVal->size()));
+        }
+        if (name == "First") {
+            if (ev.empty() || !ev[0].isArray() || !ev[0].arrVal || ev[0].arrVal->empty()) return Value::makeNull();
+            return ev[0].arrVal->front();
+        }
+        if (name == "Last") {
+            if (ev.empty() || !ev[0].isArray() || !ev[0].arrVal || ev[0].arrVal->empty()) return Value::makeNull();
+            return ev[0].arrVal->back();
+        }
+        if (name == "Sum") {
+            if (ev.empty() || !ev[0].isArray() || !ev[0].arrVal) return Value::makeNumber(0);
+            double s = 0.0;
+            for (const auto& x : *ev[0].arrVal) s += x.toNumber();
+            return Value::makeNumber(s);
+        }
+        if (name == "Avg") {
+            if (ev.empty() || !ev[0].isArray() || !ev[0].arrVal || ev[0].arrVal->empty()) return Value::makeNumber(0);
+            double s = 0.0;
+            for (const auto& x : *ev[0].arrVal) s += x.toNumber();
+            return Value::makeNumber(s / static_cast<double>(ev[0].arrVal->size()));
+        }
+        if (name == "Min") {
+            if (ev.empty() || !ev[0].isArray() || !ev[0].arrVal || ev[0].arrVal->empty()) return Value::makeNumber(0);
+            double m = (*ev[0].arrVal)[0].toNumber();
+            for (size_t i = 1; i < ev[0].arrVal->size(); ++i) {
+                m = std::min(m, (*ev[0].arrVal)[i].toNumber());
+            }
+            return Value::makeNumber(m);
+        }
+        if (name == "Max") {
+            if (ev.empty() || !ev[0].isArray() || !ev[0].arrVal || ev[0].arrVal->empty()) return Value::makeNumber(0);
+            double m = (*ev[0].arrVal)[0].toNumber();
+            for (size_t i = 1; i < ev[0].arrVal->size(); ++i) {
+                m = std::max(m, (*ev[0].arrVal)[i].toNumber());
+            }
+            return Value::makeNumber(m);
+        }
+        if (name == "Round") {
+            if (ev.empty()) return Value::makeNumber(0);
+            int dec = (ev.size() >= 2) ? static_cast<int>(ev[1].toNumber()) : 0;
+            return applyMathOp(ev[0], [dec](double x) { return jsRound(x, dec); });
+        }
+        if (name == "Abs") {
+            if (ev.empty()) return Value::makeNumber(0);
+            return applyMathOp(ev[0], [](double x) { return std::fabs(x); });
+        }
+        if (name == "Floor") {
+            if (ev.empty()) return Value::makeNumber(0);
+            return applyMathOp(ev[0], [](double x) { return std::floor(x); });
+        }
+        if (name == "Ceil") {
+            if (ev.empty()) return Value::makeNumber(0);
+            return applyMathOp(ev[0], [](double x) { return std::ceil(x); });
+        }
+        if (name == "Filter") {
+            if (ev.empty() || !ev[0].isArray() || !ev[0].arrVal) return Value::makeArray();
+            std::string field = (ev.size() >= 2) ? ev[1].toDisplayString() : "";
+            std::string op = (ev.size() >= 3 && !ev[2].isNull()) ? ev[2].toDisplayString() : "==";
+            Value target = (ev.size() >= 4) ? ev[3] : Value::makeNull();
+
+            Array out;
+            for (const auto& elem : *ev[0].arrVal) {
+                Value fv = readDotPath(elem, field);
+                bool keep = false;
+                if (op == "==") keep = jsLooseEquals(fv, target);
+                else if (op == "!=") keep = !jsLooseEquals(fv, target);
+                else if (op == ">") keep = fv.toNumber() > target.toNumber();
+                else if (op == "<") keep = fv.toNumber() < target.toNumber();
+                else if (op == ">=") keep = fv.toNumber() >= target.toNumber();
+                else if (op == "<=") keep = fv.toNumber() <= target.toNumber();
+                else if (op == "contains") {
+                    std::string hay = fv.toDisplayString();
+                    std::string needle = target.toDisplayString();
+                    keep = (hay.find(needle) != std::string::npos);
+                }
+                if (keep) out.push_back(elem);
+            }
+            return Value::makeArray(std::move(out));
+        }
+        if (name == "Sort") {
+            if (ev.empty()) return Value::makeNull();
+            if (!ev[0].isArray() || !ev[0].arrVal) return ev[0]; // Spec 3.4: non-array returned unchanged
+            std::string field = (ev.size() >= 2) ? ev[1].toDisplayString() : "";
+            bool desc = (ev.size() >= 3 && ev[2].isString() && ev[2].strVal == "desc");
+
+            Array out = *ev[0].arrVal;
+            std::stable_sort(out.begin(), out.end(), [&](const Value& a, const Value& b) {
+                Value va = readDotPath(a, field);
+                Value vb = readDotPath(b, field);
+
+                bool aIsNum = va.isNumber();
+                bool bIsNum = vb.isNumber();
+                double na = 0.0, nb = 0.0;
+                if (aIsNum) na = va.numVal;
+                else if (va.isString() && !va.strVal.empty()) {
+                    bool isNaN = false;
+                    na = jsStringToNumber(va.strVal, &isNaN);
+                    if (!isNaN) aIsNum = true;
+                }
+                if (bIsNum) nb = vb.numVal;
+                else if (vb.isString() && !vb.strVal.empty()) {
+                    bool isNaN = false;
+                    nb = jsStringToNumber(vb.strVal, &isNaN);
+                    if (!isNaN) bIsNum = true;
+                }
+
+                int cmp = 0;
+                if (aIsNum && bIsNum) {
+                    cmp = (na < nb) ? -1 : ((na > nb) ? 1 : 0);
+                } else {
+                    cmp = jsLocaleCompare(va.toDisplayString(), vb.toDisplayString());
+                }
+                return desc ? (cmp > 0) : (cmp < 0);
+            });
+            return Value::makeArray(std::move(out));
+        }
+
+        return Value::makeNull();
+    }
+};
+
+void collectExprRefs(const ExprPtr& e, std::unordered_set<std::string>& out) {
+    if (!e) return;
+    if (e->kind == ExprKind::Ref) {
+        out.insert(e->strVal);
+        return;
+    }
+    for (const auto& a : e->args) collectExprRefs(a, out);
+    for (const auto& kv : e->entries) collectExprRefs(kv.second, out);
+    collectExprRefs(e->left, out);
+    collectExprRefs(e->right, out);
+    collectExprRefs(e->third, out);
+}
+
+} // namespace
+
+std::set<std::string> detectQueryCycles(const Program& prog, std::vector<OpenUIError>& outErrors) {
+    std::unordered_set<std::string> queryIds;
+    for (const auto& q : prog.queries) queryIds.insert(q.id);
+
+    // Build direct query dependency map (transitively through plain statements)
+    std::unordered_map<std::string, std::unordered_set<std::string>> deps;
+    for (const auto& q : prog.queries) {
+        std::unordered_set<std::string> visited;
+        std::vector<std::string> work;
+        std::unordered_set<std::string> initRefs;
+        collectExprRefs(q.toolExpr, initRefs);
+        collectExprRefs(q.argsExpr, initRefs);
+        for (const auto& r : initRefs) work.push_back(r);
+
+        while (!work.empty()) {
+            std::string cur = std::move(work.back());
+            work.pop_back();
+            if (!visited.insert(cur).second) continue;
+            if (queryIds.count(cur)) {
+                deps[q.id].insert(cur);
+                continue;
+            }
+            auto it = prog.statements.find(cur);
+            if (it != prog.statements.end() && it->second.kind == StatementKind::Value) {
+                std::unordered_set<std::string> sub;
+                collectExprRefs(it->second.expr, sub);
+                for (const auto& s : sub) work.push_back(s);
+            }
+        }
+    }
+
+    // Standard DFS cycle detection
+    std::set<std::string> inCycle;
+    std::unordered_map<std::string, int> color; // 0=unvisited, 1=visiting, 2=done
+
+    std::function<bool(const std::string&)> dfs = [&](const std::string& u) -> bool {
+        color[u] = 1;
+        bool cyc = false;
+        for (const auto& v : deps[u]) {
+            if (color[v] == 1 || inCycle.count(v)) {
+                cyc = true;
+            } else if (color[v] == 0) {
+                if (dfs(v)) cyc = true;
+            }
+        }
+        color[u] = 2;
+        if (cyc) inCycle.insert(u);
+        return cyc;
+    };
+
+    for (const auto& q : prog.queries) {
+        if (color[q.id] == 0) dfs(q.id);
+    }
+
+    for (const auto& qid : inCycle) {
+        OpenUIError err;
+        err.source = "parser";
+        err.code = "query-cycle";
+        err.statementId = qid;
+        err.message = "Query '" + qid + "' participates in or depends on a query cycle";
+        outErrors.push_back(std::move(err));
+    }
+
+    return inCycle;
+}
+
+EvalResult evaluateProgram(const EvalContext& ctx) {
+    EvalResult res;
+    if (!ctx.program) return res;
+    res.incomplete = ctx.program->incomplete;
+    res.errors = ctx.program->parseErrors;
+
+    if (!ctx.isStreaming) {
+        detectQueryCycles(*ctx.program, res.errors);
+    }
+
+    Evaluator ev(ctx, &res);
+    res.stateDefaults = ev.computeStateDefaults();
+    res.root = ev.evalEntry();
+    ev.collectOrphans();
+    return res;
+}
+
+Value evaluateStandaloneExpr(const ExprPtr& expr, const EvalContext& ctx,
+                             const std::unordered_map<std::string, Value>* locals) {
+    Evaluator ev(ctx, nullptr, locals);
+    Value v = ev.evalExpr(expr, false);
+    return v.isUnresolved() ? Value::makeNull() : v;
+}
+
+} // namespace openui

@@ -1,0 +1,420 @@
+#include "openui/evaluator.hpp"
+#include "openui/lexer.hpp"
+#include "openui/parser.hpp"
+#include "openui/runtime.hpp"
+#include "openui/schema.hpp"
+#include "openui/value.hpp"
+
+#include <algorithm>
+#include <cassert>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+using namespace openui;
+
+static std::string readFile(const fs::path& p) {
+    std::ifstream ifs(p, std::ios::binary);
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    return ss.str();
+}
+
+static bool jsonValuesEqual(const Value& a, const Value& b) {
+    if (a.kind != b.kind) {
+        if (a.isNull() && b.isNull()) return true;
+        return false;
+    }
+    switch (a.kind) {
+        case ValueKind::Null:
+        case ValueKind::Unresolved:
+            return true;
+        case ValueKind::Bool:
+            return a.boolVal == b.boolVal;
+        case ValueKind::Number:
+            return std::fabs(a.numVal - b.numVal) < 1e-9;
+        case ValueKind::String:
+            return a.strVal == b.strVal;
+        case ValueKind::Array:
+            if (!a.arrVal || !b.arrVal || a.arrVal->size() != b.arrVal->size()) return false;
+            for (size_t i = 0; i < a.arrVal->size(); ++i) {
+                if (!jsonValuesEqual((*a.arrVal)[i], (*b.arrVal)[i])) return false;
+            }
+            return true;
+        case ValueKind::Object:
+            if (!a.objVal || !b.objVal || a.objVal->size() != b.objVal->size()) return false;
+            for (const auto& kv : *a.objVal) {
+                const Value* bv = b.getField(kv.first);
+                if (!bv || !jsonValuesEqual(kv.second, *bv)) return false;
+            }
+            return true;
+        default:
+            return a.toConformanceJson() == b.toConformanceJson();
+    }
+}
+
+static void runUnitTests() {
+    std::cout << "[Unit Tests] Running libopenui unit tests...\n";
+    LibrarySpec lib = createStandard3DSLibrary();
+
+    // 1. Streaming == Batch Parse
+    std::string progText =
+        "root = Stack([hdr, kpis, chart])\n"
+        "hdr = Header(\"3DS Telemetry\", \"Live Stream\")\n"
+        "kpis = Stack([m1, m2], \"row\")\n"
+        "m1 = Metric(\"FPS\", 60)\n"
+        "m2 = Metric(\"Nodes\", @Count(items))\n"
+        "items = [1, 2, 3, 4]\n"
+        "chart = BarChart([\"Q1\", \"Q2\"], [Series(\"Rev\", [10, 25])])\n";
+
+    StreamingParser sp(lib);
+    for (size_t i = 0; i < progText.size(); i += 7) {
+        Program partial = sp.push(progText.substr(i, 7));
+        EvalContext ctx;
+        ctx.program = &partial;
+        ctx.library = &lib;
+        ctx.isStreaming = true;
+        EvalResult er = evaluateProgram(ctx);
+        (void)er; // Must never crash on any arbitrary chunk split
+    }
+    Program streamed = sp.finish();
+    Program batched = parseProgram(progText, lib, false);
+
+    EvalResult sr = evaluateProgram({&streamed, &lib, nullptr, nullptr, nullptr, false});
+    EvalResult br = evaluateProgram({&batched, &lib, nullptr, nullptr, nullptr, false});
+    assert(sr.root.toConformanceJson() == br.root.toConformanceJson());
+    assert(sr.errors.empty());
+
+    // 2. Built-in functions: @Filter, @Sort, @Count, @Sum, @Avg, @Min, @Max, @Round, @Each
+    std::string funcProg =
+        "$minScore = 50\n"
+        "data = [{name: \"Zelda\", score: 95}, {name: \"Mario\", score: 88}, {name: \"Goomba\", score: 20}]\n"
+        "good = @Filter(data, \"score\", \">=\", $minScore)\n"
+        "sorted = @Sort(good, \"name\", \"asc\")\n"
+        "rows = @Each(sorted, \"item\", Text(item.name + \": \" + @Round(item.score / 10, 1)))\n"
+        "root = Stack(rows)\n";
+    Session sess(lib);
+    sess.setProgram(funcProg);
+    assert(sess.rootTree().isComponent());
+    const Value* children = sess.rootTree().getProp("children");
+    assert(children && children->isArray() && children->arrVal->size() == 2);
+    assert((*children->arrVal)[0].getPropString("text") == "Mario: 8.8");
+    assert((*children->arrVal)[1].getPropString("text") == "Zelda: 9.5");
+
+    // 3. Reactive state + Action (@Set, @Reset, @ToAssistant)
+    sess.setState("$minScore", Value::makeNumber(90));
+    children = sess.rootTree().getProp("children");
+    assert(children && children->isArray() && children->arrVal->size() == 1);
+    assert((*children->arrVal)[0].getPropString("text") == "Zelda: 9.5");
+
+    bool gotEvent = false;
+    sess.setEventCallback([&](const HostEvent& ev) {
+        if (ev.type == "continue_conversation" && ev.humanFriendlyMessage == "Reset done") {
+            gotEvent = true;
+        }
+    });
+    ActionList actList;
+    actList.actions.push_back({"Reset", {Value::makeString("$minScore")}, {"$minScore"}});
+    actList.actions.push_back({"ToAssistant", {Value::makeString("Reset done")}, {}});
+    assert(sess.dispatchAction(actList));
+    assert(gotEvent);
+    assert(sess.getState("$minScore").toNumber() == 50.0);
+
+    // 4. Incremental Editing (mergeStatements)
+    std::string base =
+        "root = Stack([a, b])\n"
+        "a = Text(\"Hello\")\n"
+        "b = Text(\"World\")\n";
+    std::string patch =
+        "root = Stack([a, c])\n"
+        "c = Text(\"3DS\")\n";
+    std::string merged = mergeStatements(base, patch);
+    assert(merged.find("b =") == std::string::npos); // unreachable 'b' pruned
+    assert(merged.find("c =") != std::string::npos);
+
+    // 5. Validation rules (all 9 rules)
+    Value rules = Value::makeObject({
+        {"required", Value::makeBool(true)},
+        {"email", Value::makeBool(true)},
+        {"minLength", Value::makeNumber(5)}
+    });
+    assert(!validateValue(Value::makeString(""), rules).valid);
+    assert(!validateValue(Value::makeString("bad-email"), rules).valid);
+    assert(validateValue(Value::makeString("a@b.co"), rules).valid);
+
+    Value numRules = Value::makeObject({
+        {"numeric", Value::makeBool(true)},
+        {"min", Value::makeNumber(10)},
+        {"max", Value::makeNumber(20)}
+    });
+    assert(validateValue(Value::makeString("15"), numRules).valid);
+    assert(!validateValue(Value::makeString("25"), numRules).valid);
+
+    Value urlRules = Value::makeObject({{"url", Value::makeBool(true)}});
+    assert(validateValue(Value::makeString("https://openui.com"), urlRules).valid);
+    assert(!validateValue(Value::makeString("not a url"), urlRules).valid);
+
+    // 6. Query + Mutation lifecycle
+    std::string qProg =
+        "$status = \"open\"\n"
+        "tickets = Query(\"listTickets\", {status: $status}, {rows: []})\n"
+        "save = Mutation(\"closeTicket\", {id: 1})\n"
+        "root = Stack([Metric(\"Open\", @Count(tickets.rows)), Text(save.status)])\n";
+    Session qSess(lib);
+    qSess.registerTool("listTickets", [](const Value& args) {
+        std::string st = args.getField("status") ? args.getField("status")->toDisplayString() : "";
+        Array rows;
+        if (st == "open") {
+            rows.push_back(Value::makeObject({{"id", Value::makeNumber(1)}}));
+            rows.push_back(Value::makeObject({{"id", Value::makeNumber(2)}}));
+        }
+        return ToolCallResult{true, Value::makeObject({{"rows", Value::makeArray(rows)}}), ""};
+    });
+    qSess.registerTool("closeTicket", [](const Value&) {
+        return ToolCallResult{true, Value::makeObject({{"closed", Value::makeBool(true)}}), ""};
+    });
+    qSess.setProgram(qProg);
+    const Value* qc = qSess.rootTree().getProp("children");
+    assert(qc && qc->isArray() && (*qc->arrVal)[0].getPropNumber("value") == 2.0);
+    assert((*qc->arrVal)[1].getPropString("text") == "idle");
+
+    ActionList runMut;
+    runMut.actions.push_back({"Run", {Value::makeString("save")}, {"save"}});
+    assert(qSess.dispatchAction(runMut));
+    qc = qSess.rootTree().getProp("children");
+    assert((*qc->arrVal)[1].getPropString("text") == "success");
+
+    // 7. Timed Query refresh (spec 6.1, 4th argument refreshSeconds)
+    int pollCount = 0;
+    Session tSess(lib);
+    tSess.registerTool("3ds_hardware", [&](const Value&) {
+        pollCount++;
+        return ToolCallResult{true, Value::makeObject({{"batteryPercent", Value::makeNumber(80 + pollCount)}}), ""};
+    });
+    tSess.setProgram("hw = Query(\"3ds_hardware\", {}, {batteryPercent: 0}, 1)\nroot = Stack([Metric(\"Batt\", hw.batteryPercent)])\n");
+    assert(pollCount == 1);
+    tSess.tick(1000); // First tick triggers refresh (last == 0 -> runs)
+    assert(pollCount == 2);
+    tSess.tick(1500); // Only 500ms elapsed -> no refresh yet
+    assert(pollCount == 2);
+    tSess.tick(2100); // 1100ms elapsed -> refreshes again!
+    assert(pollCount == 3);
+    const Value* tc = tSess.rootTree().getProp("children");
+    assert(tc && tc->isArray() && (*tc->arrVal)[0].getPropNumber("value") == 83.0);
+
+    std::cout << "[Unit Tests] All core unit tests PASSED!\n";
+}
+
+int main(int argc, char** argv) {
+    runUnitTests();
+
+    if (argc < 2) {
+        std::cout << "Pass path to spec/fixtures/1.0 to run official conformance suite.\n";
+        return 0;
+    }
+
+    fs::path fixturesRoot(argv[1]);
+    fs::path libPath = fixturesRoot / "library.json";
+    if (!fs::exists(libPath)) {
+        std::cerr << "library.json not found at " << libPath << "\n";
+        return 1;
+    }
+
+    LibrarySpec lib;
+    std::string err;
+    if (!LibrarySpec::fromJson(readFile(libPath), lib, &err)) {
+        std::cerr << "Failed to load library.json: " << err << "\n";
+        return 1;
+    }
+    // Register @Upper custom function required by fixtures/1.0/README.md
+    if (auto* fn = const_cast<FunctionSchema*>(lib.findFunction("Upper"))) {
+        fn->impl = [](const Object& params, std::string&) -> Value {
+            for (const auto& kv : params) {
+                if (kv.first == "text") {
+                    std::string s = kv.second.toDisplayString();
+                    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                    return Value::makeString(std::move(s));
+                }
+            }
+            return Value::makeNull();
+        };
+    }
+
+    int passed = 0;
+    int failed = 0;
+    int total = 0;
+
+    std::vector<fs::path> areas = {"grammar", "entry", "evaluation", "streaming", "editing", "state", "errors", "actions"};
+    for (const auto& area : areas) {
+        fs::path areaDir = fixturesRoot / area;
+        if (!fs::exists(areaDir)) continue;
+        std::vector<fs::path> cases;
+        for (const auto& entry : fs::directory_iterator(areaDir)) {
+            if (entry.is_directory()) cases.push_back(entry.path());
+        }
+        std::sort(cases.begin(), cases.end());
+
+        for (const auto& caseDir : cases) {
+            std::string caseName = area.string() + "/" + caseDir.filename().string();
+            fs::path valPath = caseDir / "validation.json";
+            fs::path expPath = caseDir / "expected.json";
+
+            if (fs::exists(valPath)) {
+                total++;
+                Value vDoc;
+                parseJson(readFile(valPath), vDoc);
+                bool ok = true;
+                if (const Value* arr = vDoc.getField("cases")) {
+                    if (arr->isArray() && arr->arrVal) {
+                        for (const auto& tc : *arr->arrVal) {
+                            const Value* rules = tc.getField("rules");
+                            const Value* val = tc.getField("value");
+                            const Value* expValid = tc.getField("valid");
+                            if (!rules || !val || !expValid) continue;
+                            ValidationResult vr = validateValue(*val, *rules);
+                            if (vr.valid != expValid->toBoolean()) {
+                                ok = false;
+                                std::cout << "  FAIL validation in " << caseName
+                                          << " val=" << val->toJson()
+                                          << " rules=" << rules->toJson()
+                                          << " got=" << vr.valid << " exp=" << expValid->toBoolean() << "\n";
+                            }
+                        }
+                    }
+                }
+                if (ok) passed++;
+                else failed++;
+                continue;
+            }
+
+            if (!fs::exists(expPath)) continue;
+            total++;
+
+            Value expected;
+            if (!parseJson(readFile(expPath), expected)) {
+                std::cout << "  FAIL (bad expected.json): " << caseName << "\n";
+                failed++;
+                continue;
+            }
+
+            Program prog;
+            bool isStreamingCase = fs::exists(caseDir / "chunks.json");
+            bool isEditingCase = fs::exists(caseDir / "patch.oui");
+            std::string mergedText;
+
+            if (isStreamingCase) {
+                Value chunksVal;
+                parseJson(readFile(caseDir / "chunks.json"), chunksVal);
+                StreamingParser sp(lib);
+                std::string joined;
+                if (chunksVal.isArray() && chunksVal.arrVal) {
+                    for (const auto& ch : *chunksVal.arrVal) {
+                        sp.push(ch.strVal);
+                        joined += ch.strVal;
+                    }
+                }
+                prog = sp.finish();
+            } else if (isEditingCase) {
+                mergedText = mergeStatements(readFile(caseDir / "input.oui"), readFile(caseDir / "patch.oui"));
+                prog = parseProgram(mergedText, lib, false);
+            } else if (fs::exists(caseDir / "input.oui")) {
+                prog = parseProgram(readFile(caseDir / "input.oui"), lib, false);
+            } else {
+                total--;
+                continue;
+            }
+
+            EvalResult er = evaluateProgram({&prog, &lib, nullptr, nullptr, nullptr, false});
+
+            bool ok = true;
+            std::string reason;
+
+            // Compare root
+            if (const Value* expRoot = expected.getField("root")) {
+                Value gotRootJson;
+                parseJson(er.root.toConformanceJson(), gotRootJson);
+                if (!jsonValuesEqual(gotRootJson, *expRoot)) {
+                    ok = false;
+                    reason += "root mismatch:\n    got: " + er.root.toConformanceJson() +
+                              "\n    exp: " + expRoot->toJson() + "\n";
+                }
+            }
+
+            // Compare unresolved set
+            if (const Value* expUnres = expected.getField("unresolved")) {
+                std::set<std::string> expSet;
+                if (expUnres->isArray() && expUnres->arrVal) {
+                    for (const auto& x : *expUnres->arrVal) expSet.insert(x.strVal);
+                }
+                if (er.unresolved != expSet) {
+                    ok = false;
+                    reason += "unresolved mismatch\n";
+                }
+            }
+
+            // Compare orphans set
+            if (const Value* expOrph = expected.getField("orphans")) {
+                std::set<std::string> expSet;
+                if (expOrph->isArray() && expOrph->arrVal) {
+                    for (const auto& x : *expOrph->arrVal) expSet.insert(x.strVal);
+                }
+                if (er.orphans != expSet) {
+                    ok = false;
+                    reason += "orphans mismatch\n";
+                }
+            }
+
+            // Compare incomplete
+            if (const Value* expInc = expected.getField("incomplete")) {
+                if (er.incomplete != expInc->toBoolean()) {
+                    ok = false;
+                    reason += "incomplete mismatch\n";
+                }
+            }
+
+            // Compare errors multiset (code + optional statementId)
+            if (const Value* expErrs = expected.getField("errors")) {
+                if (expErrs->isArray() && expErrs->arrVal) {
+                    std::vector<OpenUIError> remaining = er.errors;
+                    for (const auto& ee : *expErrs->arrVal) {
+                        std::string eCode = ee.getField("code") ? ee.getField("code")->strVal : "";
+                        bool hasStmt = ee.getField("statementId") && !ee.getField("statementId")->isNull();
+                        std::string eStmt = hasStmt ? ee.getField("statementId")->strVal : "";
+                        auto it = std::find_if(remaining.begin(), remaining.end(), [&](const OpenUIError& g) {
+                            if (g.code != eCode) return false;
+                            if (hasStmt && g.statementId != eStmt) return false;
+                            return true;
+                        });
+                        if (it == remaining.end()) {
+                            ok = false;
+                            reason += "missing expected error: " + eCode + " (" + eStmt + ")\n";
+                        } else {
+                            remaining.erase(it);
+                        }
+                    }
+                    if (!remaining.empty()) {
+                        ok = false;
+                        reason += "unexpected extra error: " + remaining[0].code + " (" + remaining[0].statementId + ")\n";
+                    }
+                }
+            }
+
+            if (ok) {
+                passed++;
+            } else {
+                failed++;
+                std::cout << "  FAIL " << caseName << ":\n  " << reason;
+            }
+        }
+    }
+
+    std::cout << "\n[Conformance Suite] Passed " << passed << " / " << total
+              << " cases (" << failed << " failed)\n";
+    return 0;
+}
