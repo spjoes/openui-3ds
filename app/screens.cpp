@@ -1,3 +1,4 @@
+#include "openui3ds/version.hpp"
 #include "app/screens.hpp"
 
 #include <algorithm>
@@ -292,7 +293,7 @@ void SetupWizard::render() {
     c.beginScreen(ScreenTarget::TopLeft, th_.bgTop);
     char stepBuf[32];
     std::snprintf(stepBuf, sizeof(stepBuf), "Step %d of %d", step_ + 1, static_cast<int>(StepCount));
-    topBar(c, th_, "Setup", stepBuf);
+    topBar(c, th_, "Setup - OpenUI 3DS v" OPENUI3DS_VERSION, stepBuf);
     const float x = 14.0f, w = TOP_SCREEN_W - 28.0f;
     float y = 30.0f;
 

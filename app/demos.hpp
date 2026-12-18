@@ -141,7 +141,21 @@ tiltInfo = Callout("info", "Tilt your 3DS!", "Accel X: " + hw.accelX + "  Y: " +
 actions = Card([Buttons([Button("Refresh Now", @Run(hw), "primary"), Button("Ask AI to Analyze", @ToAssistant("Analyze my 3DS hardware telemetry and suggest optimizations", {battery: hw.batteryPercent, wifi: hw.wifiLevel, slider3D: hw.slider3D}), "secondary")])], "Hardware Actions")
 )OUI",
             ""
-        }
+        },
+
+        // 7. Images, Markdown, Carousel, DatePicker and Modal
+        {
+            "Trip Planner",
+            "Images over Wi-Fi, Markdown, Carousel, DatePicker, Modal",
+            R"OUI(root = Stack([hdr, photos, plan, booking, confirm])
+hdr = Header("Bavaria in Winter", "Two days, mostly on foot")
+photos = Carousel([[ImageBlock("https://picsum.photos/id/1040/800/450", "Neuschwanstein Castle"), TextContent("**Day 1.** Neuschwanstein before the crowds, then Füssen.")], [ImageBlock("https://picsum.photos/id/1047/800/450", "Old town alley"), TextContent("**Day 2.** Munich old town and the Christmas market.")], [TextContent("## Packing\n- Layers, it's *cold*\n- A Bayern-Ticket for the trains\n- Cash for small shops")]])
+plan = MarkDownRenderer("## Budget\n| Item | Euro |\n|---|---|\n| Hotel | 180 |\n| Food | 90 |\n| Trains | 32 |\n\n> Castle tickets sell out. Book a time slot the night before.", "card")
+$confirmOpen = false
+booking = Form("trip", Buttons([Button("Book it", @Set($confirmOpen, true), "primary")]), [FormControl("Dates", DatePicker("dates", "range", {required: true})), FormControl("Travelers", Select("people", [SelectItem("1", "Just me"), SelectItem("2", "Two"), SelectItem("4", "Family of four")]))])
+confirm = Modal("Trip saved", $confirmOpen, [TextContent("See you in **Bavaria**. The plan is on your top screen."), Buttons([Button("Done", @Set($confirmOpen, false), "secondary")])]))OUI",
+            ""
+        },
     };
 }
 

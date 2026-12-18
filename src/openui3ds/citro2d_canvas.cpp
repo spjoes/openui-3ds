@@ -267,6 +267,10 @@ void Citro2DCanvas::setClip(const Rect& r) {
     u32 right  = static_cast<u32>(std::clamp<int>(static_cast<int>(r.x + r.w), 0, screenW));
     u32 top    = static_cast<u32>(std::clamp<int>(static_cast<int>(r.y), 0, screenH));
     u32 bottom = static_cast<u32>(std::clamp<int>(static_cast<int>(r.y + r.h), 0, screenH));
+    // Citro2D batches draws and only submits them on a texture or mode change. Submit
+    // what's pending first, or it gets drawn with the new scissor and parts of it (like
+    // the header's last few glyphs) get clipped away.
+    C2D_Flush();
     C3D_SetScissor(GPU_SCISSOR_NORMAL,
                    static_cast<u32>(screenH) - bottom,
                    left,
@@ -275,6 +279,7 @@ void Citro2DCanvas::setClip(const Rect& r) {
 }
 
 void Citro2DCanvas::clearClip() {
+    C2D_Flush();
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 }
 
