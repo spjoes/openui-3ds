@@ -43,8 +43,12 @@ public:
 
     // Optional headless PNG/BMP screenshot export for automated visual verification
     bool saveScreenshotBMP(const std::string& path);
+    // Save the next composed frame (both screens) to a BMP before it is presented.
+    void requestScreenshot(const std::string& path) { pendingShot_ = path; }
+    bool screenshotPending() const { return !pendingShot_.empty(); }
 
 private:
+    std::string pendingShot_;
     int scale_ = 2;
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;

@@ -26,7 +26,9 @@ RENDER_SRCS := \
 	src/openui3ds/hardware.cpp \
 	src/openui3ds/oauth.cpp \
 	src/openui3ds/llm_host.cpp \
-	src/openui3ds/stream_client.cpp
+	src/openui3ds/stream_client.cpp \
+	src/openui3ds/normalize.cpp \
+	src/openui3ds/voice.cpp
 
 CORE_OBJS := $(patsubst src/openui/%.cpp,$(BUILD)/core_%.o,$(CORE_SRCS))
 
@@ -48,13 +50,13 @@ $(BUILD)/libopenui.a: $(CORE_OBJS)
 test: $(BUILD)/test_conformance
 	./$(BUILD)/test_conformance
 
-$(BUILD)/test_conformance: $(CORE_OBJS) tests/test_conformance.cpp | $(BUILD)
-	$(CXX) $(CXXFLAGS) $(CORE_OBJS) tests/test_conformance.cpp -o $@
+$(BUILD)/test_conformance: $(CORE_OBJS) src/openui3ds/normalize.cpp tests/test_conformance.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CORE_OBJS) src/openui3ds/normalize.cpp tests/test_conformance.cpp -o $@
 
 sim: $(BUILD)/openui3ds_sim
 
-$(BUILD)/openui3ds_sim: $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp | $(BUILD)
-	$(CXX) $(CXXFLAGS) $(SDL2_CFLAGS) $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp $(SDL2_LIBS) -lcurl -o $@
+$(BUILD)/openui3ds_sim: $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(SDL2_CFLAGS) $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp $(SDL2_LIBS) -lcurl -o $@
 
 clean:
 	rm -rf $(BUILD)

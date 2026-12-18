@@ -261,6 +261,10 @@ void SDL2Canvas::endFrame() {
     SDL_RenderDrawRect(renderer_, &topDst);
     SDL_RenderDrawRect(renderer_, &botDst);
 
+    if (!pendingShot_.empty()) {
+        saveScreenshotBMP(pendingShot_);
+        pendingShot_.clear();
+    }
     SDL_RenderPresent(renderer_);
 }
 

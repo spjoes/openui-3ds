@@ -27,7 +27,7 @@ kpis = Stack([mTotal, mAvg, mPeak], "row")
 mTotal = Metric("Total ($k)", @Round(@Sum(scaledRev), 1), "+18%", "up")
 mAvg = Metric("Avg ($k)", @Round(@Avg(scaledRev), 1), "Live", "neutral")
 mPeak = Metric("Peak ($k)", @Max(scaledRev), "Jun", "up")
-controls = Card([Slider("Scale %", 50, 200, 10, $boost), Buttons([Button("100%", @Set($boost, 100), "secondary"), Button("160%", @Set($boost, 160), "primary"), Button("Reset", @Reset($boost), "secondary")])], "Interactive $boost")
+controls = Card([Slider("boost", "continuous", 50, 200, 10, [100], "Scale %", null, $boost), Buttons([Button("100%", @Set($boost, 100), "secondary"), Button("160%", @Set($boost, 160), "primary"), Button("Reset", @Reset($boost), "secondary")])], "Interactive $boost")
 barChart = BarChart(months, [Series("Revenue", scaledRev)], "Monthly Revenue (3D Bars)")
 months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
 pieChart = PieChart([Slice("3DS Native", 52), Slice("Emulator", 31), Slice("Web", 17)], "Platform Share")
@@ -85,7 +85,7 @@ clearBtn = Button("Clear", @Reset($name, $email, $plan), "secondary")
             "Tabs, LineChart, Table, ProgressBar, TagBlock & Code",
             R"OUI($tab = "charts"
 root = Stack([hdr, tabs])
-hdr = Header("OpenUI 3DS Catalog", "28 Native Citro2D Components")
+hdr = Header("OpenUI 3DS Catalog", "3DS-specific components")
 tabs = Tabs([tCharts, tTable, tCode], $tab)
 tCharts = TabItem("charts", "Charts", [line, prog, tags])
 line = LineChart(["00s", "10s", "20s", "30s", "40s"], [Series("FPS", [60, 59, 60, 60, 58]), Series("Parse", [12, 18, 15, 22, 19])], "Frame & Parse Telemetry")
@@ -100,7 +100,35 @@ callout = Callout("success", "100% Native", "No browser, no WebView, no JS engin
             ""
         },
 
-        // 5. Live On-Device 3DS Hardware Telemetry via OpenUI 1.0 Query(..., refreshSeconds)
+        // 5. Official openuiLibrary signatures, unchanged from the web renderer
+        {
+            "Standard Library",
+            "openuiLibrary components: charts, Steps, RadioGroup, CheckBoxGroup",
+            R"OUI(root = Stack([title, kpis, tabs, prefs])
+title = TextContent("OpenUI standard library", "large-heavy")
+kpis = Stack([Stat("Spec fixtures", "59/59", "pass", "up"), Stat("Frame time", "4 ms", "-1 ms", "up")], "row")
+tabs = Tabs([tCharts, tData, tSteps])
+tCharts = TabItem("charts", "Charts", [hbar, area, share])
+hbar = HorizontalBarChart(["Pokemon X/Y", "Sun/Moon", "Omega Ruby/AS", "Ultra Sun/Moon"], [Series("Units (M)", [16.7, 16.2, 14.5, 8.6])])
+area = AreaChart(["Mon", "Tue", "Wed", "Thu", "Fri"], [Series("Plays", [3, 5, 4, 7, 9]), Series("Shares", [1, 2, 2, 3, 5])], "natural")
+share = SingleStackedBarChart(["Top screen", "Bottom screen", "Both"], [52, 31, 17])
+tData = TabItem("data", "Data", [tbl, specs, tags])
+tbl = Table(["Screen", "Size", "Input"], [["Top", "400x240", "3D slider"], ["Bottom", "320x240", "Touch"]])
+specs = EntityList([{left: "CPU", right: "ARM11 268 MHz"}, {left: "RAM", right: "128 MB"}, {left: "Wi-Fi", right: "802.11 b/g"}])
+tags = TagBlock(["C++17", "Citro2D", "Stereo 3D"])
+tSteps = TabItem("steps", "Steps", [steps, note])
+steps = Steps([StepsItem("Parse", "The streaming parser re-reads the buffer on every chunk"), StepsItem("Normalize", "Official signatures map onto the 3DS component shapes"), StepsItem("Draw", "Citro2D draws both eyes and the touchscreen")])
+note = TextCallout("success", "Same syntax as the web", "This program uses openuiLibrary signatures unchanged.")
+prefs = Form("prefs", btns, [fTheme, fNotify, fDepth])
+fTheme = FormControl("Theme", RadioGroup("theme", [RadioItem("Dark", "Easy on the eyes", "dark"), RadioItem("Light", "For bright rooms", "light")], "dark"))
+fNotify = FormControl("Notify me", CheckBoxGroup("notify", [CheckBoxItem("Streams", "When a stream finishes", "streams", true), CheckBoxItem("Errors", "When parsing fails", "errors")]))
+fDepth = FormControl("3D depth", Slider("depth", "continuous", 0, 100, 5, [60], "Depth %"))
+btns = Buttons([Button("Save", @ToAssistant("Save my preferences"), "primary"), Button("Cancel", null, "tertiary")])
+)OUI",
+            ""
+        },
+
+        // 6. Live On-Device 3DS Hardware Telemetry via OpenUI 1.0 Query(..., refreshSeconds)
         {
             "3DS Hardware",
             "Live Query(\"3ds_hardware\", {}, ..., 1) + Gyro 3D Parallax",

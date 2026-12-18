@@ -1,0 +1,4 @@
+root = Card([h, s, b])
+h = CardHeader("All green")
+s = Stat("Tests", "188")
+b = Button("Ship it")

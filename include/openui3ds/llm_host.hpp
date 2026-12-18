@@ -54,6 +54,16 @@ public:
     bool isSignedInWithChatGPT() const { return !oauthTokens_.accessToken.empty(); }
     const ChatGPTOAuth& oauth() const { return oauth_; }
 
+    // Speech-to-text (OpenAI-compatible /audio/transcriptions; default Groq free tier)
+    void setSttApiKey(const std::string& key) { sttApiKey_ = key; saveConfig(); }
+    const std::string& sttApiKey() const { return sttApiKey_; }
+    const std::string& sttEndpoint() const { return sttEndpoint_; }
+    const std::string& sttModel() const { return sttModel_; }
+
+    // First-run setup wizard state
+    bool setupComplete() const { return setupComplete_; }
+    void setSetupComplete(bool done) { setupComplete_ = done; saveConfig(); }
+
     void setWebSearchEnabled(bool enabled) { webSearchEnabled_ = enabled; }
     bool webSearchEnabled() const { return webSearchEnabled_; }
 
@@ -85,6 +95,10 @@ private:
     std::string agentHostId_;
     OAuthTokens oauthTokens_;
     ChatGPTOAuth oauth_;
+    std::string sttApiKey_;
+    std::string sttEndpoint_;
+    std::string sttModel_;
+    bool setupComplete_ = false;
     std::string extraSystem_;
     std::vector<ModelInfo> availableModels_;
     std::vector<ChatMessage> history_;

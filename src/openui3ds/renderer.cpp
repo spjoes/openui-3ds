@@ -1,4 +1,5 @@
 #include "openui3ds/renderer.hpp"
+#include "openui3ds/normalize.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -16,14 +17,14 @@ constexpr float PI_F     = 3.14159265358979f;
 
 bool isInteractiveLeafType(const std::string& t) {
     return t == "Button" || t == "Buttons" || t == "Form" || t == "FormControl" ||
-           t == "Input" || t == "Select" || t == "Slider" || t == "Switch";
+           t == "Input" || t == "Select" || t == "Slider" || t == "Switch" || t == "RadioGroup";
 }
 
 bool isDisplayLeafType(const std::string& t) {
     return t == "Header" || t == "CardHeader" || t == "Text" || t == "TextContent" ||
            t == "Tag" || t == "TagBlock" || t == "Callout" || t == "Metric" ||
            t == "ProgressBar" || t == "CodeBlock" || t == "BarChart" || t == "LineChart" ||
-           t == "PieChart" || t == "Table" || t == "Separator";
+           t == "PieChart" || t == "Table" || t == "Separator" || t == "Image";
 }
 
 std::string resolveBindingOrValue(const openui::Session& session, const openui::Value* prop,
@@ -51,18 +52,6 @@ double resolveBindingNumber(const openui::Session& session, const openui::Value*
     }
     if (prop && !prop->isNull()) return prop->toNumber();
     return fallback;
-}
-
-bool resolveBindingBool(const openui::Session& session, const openui::Value* prop,
-                        const std::string& formName, const std::string& fieldName) {
-    if (prop && prop->isBinding() && prop->bindVal) {
-        return session.getState(prop->bindVal->stateName).toBoolean();
-    }
-    if (!fieldName.empty()) {
-        openui::Value fv = session.getFormField(formName, fieldName);
-        if (!fv.isNull()) return fv.toBoolean();
-    }
-    return prop ? prop->toBoolean() : false;
 }
 
 // Extract markdown links `[label](https://...)` or `([label](https://...))` from text.
@@ -122,7 +111,53 @@ std::string truncateText(Canvas& canvas, const std::string& s, float scale, floa
     return out + "..";
 }
 
+// Canvas that measures text but draws nothing. Containers use it to size themselves by
+// running the real layout code once without drawing, so measuring never drifts from drawing.
+class MeasureCanvas final : public Canvas {
+public:
+    explicit MeasureCanvas(Canvas& real) : real_(real) {}
+    bool init() override { return true; }
+    void shutdown() override {}
+    void pollInput(InputState&) override {}
+    void beginFrame() override {}
+    void beginScreen(ScreenTarget, Color) override {}
+    void endFrame() override {}
+    void drawRect(float, float, float, float, Color, float) override {}
+    void drawRectOutline(float, float, float, float, float, Color, float) override {}
+    void drawLine(float, float, float, float, float, Color, float) override {}
+    void drawCircle(float, float, float, Color, float) override {}
+    void drawTriangle(float, float, float, float, float, float, Color, float) override {}
+    void drawRoundedRect(float, float, float, float, float, Color, float) override {}
+    float measureTextWidth(const std::string& text, float scale) override { return real_.measureTextWidth(text, scale); }
+    float measureTextHeight(float scale) override { return real_.measureTextHeight(scale); }
+    void drawText(float, float, float, Color, const std::string&, float) override {}
+    void setClip(const Rect&) override {}
+    void clearClip() override {}
+    bool openKeyboard(const std::string&, const std::string&, std::string&) override { return false; }
+    uint64_t nowMs() const override { return real_.nowMs(); }
+
+private:
+    Canvas& real_;
+};
+
 } // namespace
+
+const openui::Value& Renderer::viewRoot(const openui::Session& session) {
+    const openui::Value& src = session.rootTree();
+    if (src.kind != cachedSourceRoot_.kind || src.compVal != cachedSourceRoot_.compVal) {
+        cachedSourceRoot_ = src; // holding the old tree keeps its pointer from being reused
+        cachedViewRoot_ = normalizeTree(src);
+    }
+    return cachedViewRoot_;
+}
+
+bool Renderer::isHidden(const openui::Value& node, const openui::Session& session) const {
+    if (!node.isComponent()) return false;
+    const openui::Value* v = node.getProp("visible");
+    if (!v) return false;
+    if (v->isBinding() && v->bindVal) return !session.getState(v->bindVal->stateName).toBoolean();
+    return !v->isNull() && !v->toBoolean();
+}
 
 void Renderer::cycleBottomMode() {
     bottomMode_ = (bottomMode_ == BottomMode::InteractiveUI)
@@ -159,6 +194,7 @@ std::string Renderer::resolveActiveTab(const openui::Value& tabsNode, const open
 bool Renderer::hasContentForScreen(const openui::Value& node, const openui::Session& session,
                                    bool isTopScreen, bool insideExplicitBranch) const {
     if (node.isNull()) return false;
+    if (isHidden(node, session)) return false;
     if (routingMode_ == RoutingMode::Mirror || insideExplicitBranch) return true;
 
     if (!node.isComponent() || !node.compVal) {
@@ -294,9 +330,7 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
             double maxV = fw.extraData.getField("max") ? fw.extraData.getField("max")->toNumber() : 100.0;
             double step = fw.extraData.getField("step") ? fw.extraData.getField("step")->toNumber() : 5.0;
             if (step <= 0.0) step = 1.0;
-            double cur = fw.bindingState.empty()
-                         ? session.getFormField(fw.formName, fw.fieldName).toNumber()
-                         : session.getState(fw.bindingState).toNumber();
+            double cur = fw.extraData.getField("current") ? fw.extraData.getField("current")->toNumber() : minV;
             if (input.keysDown & InputState::BTN_LEFT) cur -= step;
             if (input.keysDown & InputState::BTN_RIGHT) cur += step;
             cur = std::clamp(cur, minV, maxV);
@@ -425,8 +459,15 @@ void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& sessi
             }
             break;
         }
+        case InteractiveWidget::Kind::Radio: {
+            openui::Value v = openui::Value::makeString(w.extraData.toDisplayString());
+            if (!w.bindingState.empty()) session.setState(w.bindingState, v);
+            if (!w.fieldName.empty()) session.setFormField(w.formName, w.fieldName, v, "radio", w.rules);
+            break;
+        }
         case InteractiveWidget::Kind::Switch: {
-            bool cur = w.bindingState.empty()
+            bool cur = w.extraData.isBool() ? w.extraData.boolVal
+                       : w.bindingState.empty()
                        ? session.getFormField(w.formName, w.fieldName).toBoolean()
                        : session.getState(w.bindingState).toBoolean();
             bool next = !cur;
@@ -449,9 +490,7 @@ void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& sessi
                 next = minV + t * (maxV - minV);
                 next = std::round(next / step) * step;
             } else {
-                double cur = w.bindingState.empty()
-                             ? session.getFormField(w.formName, w.fieldName).toNumber()
-                             : session.getState(w.bindingState).toNumber();
+                double cur = w.extraData.getField("current") ? w.extraData.getField("current")->toNumber() : minV;
                 next = cur + step;
                 if (next > maxV) next = minV;
             }
@@ -560,10 +599,11 @@ void Renderer::drawBottomDock(Canvas& canvas, const openui::Session& session) {
         dockWidgets_.push_back(std::move(dw));
     };
 
-    addDockBtn(6.0f,   50.0f, "< Prev",   DockAction::PrevDemo,      theme_.surfaceAlt);
-    addDockBtn(60.0f,  50.0f, "Next >",   DockAction::NextDemo,      theme_.surfaceAlt);
-    addDockBtn(114.0f, 92.0f, "Ask AI",   DockAction::AskAI,         theme_.primary);
-    addDockBtn(210.0f, 104.0f,
+    addDockBtn(4.0f,   46.0f, "< Prev", DockAction::PrevDemo, theme_.surfaceAlt);
+    addDockBtn(52.0f,  46.0f, "Next >", DockAction::NextDemo, theme_.surfaceAlt);
+    addDockBtn(100.0f, 66.0f, "Ask AI", DockAction::AskAI,    theme_.primary);
+    addDockBtn(168.0f, 50.0f, "Mic",    DockAction::Voice,    Color{190, 60, 84, 255});
+    addDockBtn(220.0f, 96.0f,
                signedInChatGPT_ ? "ChatGPT OK" : "Sign In",
                DockAction::SignInChatGPT,
                signedInChatGPT_ ? theme_.success : theme_.purple);
@@ -584,8 +624,9 @@ void Renderer::renderTopPass(Canvas& canvas, openui::Session& session, ScreenTar
 
     float startY = HEADER_H + PAD - topScrollY_;
     float usedH = 0.0f;
-    if (session.rootTree().isComponent()) {
-        usedH = renderNode(canvas, session, session.rootTree(),
+    const openui::Value& root = viewRoot(session);
+    if (root.isComponent()) {
+        usedH = renderNode(canvas, session, root,
                            PAD, startY, TOP_SCREEN_W - 2.0f * PAD, theme_.depthCard,
                            "", false, true, false);
         if (usedH <= 0.5f && !session.isStreaming()) {
@@ -671,10 +712,10 @@ void Renderer::renderBottomPass(Canvas& canvas, openui::Session& session) {
 
     float startY = HEADER_H + PAD - bottomScrollY_;
     float usedH = 0.0f;
-    bool hasNativeBottom = session.rootTree().isComponent() &&
-                           hasContentForScreen(session.rootTree(), session, false, false);
+    const openui::Value& root = viewRoot(session);
+    bool hasNativeBottom = root.isComponent() && hasContentForScreen(root, session, false, false);
     if (hasNativeBottom) {
-        usedH = renderNode(canvas, session, session.rootTree(),
+        usedH = renderNode(canvas, session, root,
                            PAD, startY, BOTTOM_SCREEN_W - 2.0f * PAD, 0.0f,
                            "", true, false, false);
     }
@@ -800,90 +841,12 @@ float Renderer::measureNodeHeight(Canvas& canvas, openui::Session& session, cons
                                   float maxW, const std::string& enclosingForm,
                                   bool isTopScreen, bool insideExplicitBranch) {
     if (!hasContentForScreen(node, session, isTopScreen, insideExplicitBranch)) return 0.0f;
-    if (!node.isComponent() || !node.compVal) {
-        auto lines = wrapText(canvas, node.toDisplayString(), 0.44f, maxW);
-        return static_cast<float>(lines.size()) * (canvas.measureTextHeight(0.44f) + 2.0f);
-    }
-    const auto& c = *node.compVal;
-    const std::string& t = c.type;
-    if (t == "Header" || t == "CardHeader") {
-        auto tLines = wrapText(canvas, node.getPropString("title"), 0.56f, maxW);
-        float h = std::max(16.0f, static_cast<float>(tLines.size()) * (canvas.measureTextHeight(0.56f) + 2.0f));
-        std::string sub = node.getPropString("subtitle");
-        if (!sub.empty()) {
-            auto sLines = wrapText(canvas, sub, 0.40f, maxW);
-            h += 2.0f + static_cast<float>(sLines.size()) * (canvas.measureTextHeight(0.40f) + 2.0f);
-        }
-        return h;
-    }
-    if (t == "Metric") return 42.0f;
-    if (t == "Button" || t == "Buttons") return 24.0f;
-    if (t == "Tag") return 18.0f;
-    if (t == "Separator") return 12.0f;
-    if (t == "ProgressBar") return 26.0f;
-    if (t == "Switch") return 22.0f;
-    if (t == "Slider") return 30.0f;
-    if (t == "Input" || t == "Select") return 24.0f;
-    if (t == "FormControl") return 38.0f;
-    if (t == "BarChart" || t == "LineChart") return 112.0f;
-    if (t == "PieChart") return 104.0f;
-    if (t == "Row" || t == "ListItem") {
-        const openui::Value* trailing = node.getProp(t == "Row" ? "badge" : "trailing");
-        float textW = (trailing && !trailing->isNull()) ? std::max(80.0f, maxW - 80.0f) : (maxW - 14.0f);
-        auto tLines = wrapText(canvas, node.getPropString("title"), 0.42f, textW);
-        float h = 10.0f + std::max(1, static_cast<int>(tLines.size())) * (canvas.measureTextHeight(0.42f) + 2.0f);
-        std::string sub = node.getPropString("subtitle");
-        if (!sub.empty()) {
-            auto sLines = wrapText(canvas, sub, 0.36f, textW);
-            h += static_cast<float>(sLines.size()) * (canvas.measureTextHeight(0.36f) + 2.0f);
-        }
-        return std::max(24.0f, h);
-    }
-    if (t == "Text" || t == "TextContent") {
-        std::string txt = stripAndExtractMarkdownLinks(node.getPropString("text"), nullptr);
-        std::string var = node.getPropString("variant", node.getPropString("size"));
-        float sc = (var == "heading" || var == "large" || var == "large-heavy") ? 0.56f
-                 : (var == "caption" || var == "small") ? 0.38f : 0.44f;
-        auto lines = wrapText(canvas, txt, sc, maxW);
-        return std::max(12.0f, static_cast<float>(lines.size()) * (canvas.measureTextHeight(sc) + 2.0f));
-    }
-    if (t == "Callout") {
-        float innerW = maxW - 16.0f;
-        auto tLines = wrapText(canvas, node.getPropString("title"), 0.44f, innerW);
-        float h = 10.0f + std::max(1, static_cast<int>(tLines.size())) * (canvas.measureTextHeight(0.44f) + 2.0f);
-        std::string desc = node.getPropString("description");
-        if (!desc.empty()) {
-            auto dLines = wrapText(canvas, desc, 0.38f, innerW);
-            h += 2.0f + static_cast<float>(dLines.size()) * (canvas.measureTextHeight(0.38f) + 2.0f);
-        }
-        return std::max(26.0f, h);
-    }
-    if (t == "Stack") {
-        const openui::Value* ch = node.getProp("children");
-        if (!ch || !ch->isArray() || !ch->arrVal) return 0.0f;
-        bool isRow = (node.getPropString("direction") == "row");
-        float gap = static_cast<float>(node.getPropNumber("gap", 6.0));
-        std::vector<const openui::Value*> visible;
-        for (const auto& child : *ch->arrVal) {
-            if (hasContentForScreen(child, session, isTopScreen, insideExplicitBranch)) visible.push_back(&child);
-        }
-        if (visible.empty()) return 0.0f;
-        if (isRow) {
-            float maxH = 0.0f;
-            float itemW = (maxW - gap * static_cast<float>(visible.size() - 1)) / static_cast<float>(visible.size());
-            for (const auto* child : visible) {
-                maxH = std::max(maxH, measureNodeHeight(canvas, session, *child, itemW, enclosingForm, isTopScreen, insideExplicitBranch));
-            }
-            return maxH;
-        }
-        float total = 0.0f;
-        for (size_t i = 0; i < visible.size(); ++i) {
-            if (i > 0) total += gap;
-            total += measureNodeHeight(canvas, session, *visible[i], maxW, enclosingForm, isTopScreen, insideExplicitBranch);
-        }
-        return total;
-    }
-    return 32.0f;
+    MeasureCanvas dry(canvas);
+    int savedNodes = metrics_.nodeCount;
+    float h = renderNode(dry, session, node, 0.0f, 0.0f, maxW, 0.0f,
+                         enclosingForm, false, isTopScreen, insideExplicitBranch);
+    metrics_.nodeCount = savedNodes;
+    return h;
 }
 
 float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
@@ -961,10 +924,12 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
     // --- Card ---
     if (t == "Card") {
         std::string title = node.getPropString("title");
+        std::string subtitle = node.getPropString("subtitle");
         std::string variant = node.getPropString("variant", "default");
         const openui::Value* ch = node.getProp("children");
+        bool clear = (variant == "clear");
         float cardDepth = (variant == "elevated") ? theme_.depthElevated : baseDepth;
-        float pad = 7.0f;
+        float pad = clear ? 0.0f : 7.0f;
         float innerW = maxW - pad * 2.0f;
 
         std::vector<const openui::Value*> visible;
@@ -978,31 +943,68 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
         if (visible.empty() && !insideExplicitBranch && routingMode_ == RoutingMode::SmartDualScreen) return 0.0f;
 
         auto titleLines = title.empty() ? std::vector<std::string>{} : wrapText(canvas, title, 0.50f, innerW);
+        auto subLines = subtitle.empty() ? std::vector<std::string>{} : wrapText(canvas, subtitle, 0.38f, innerW);
         float titleLh = canvas.measureTextHeight(0.50f) + 2.0f;
-        float innerH = titleLines.empty() ? 0.0f : (static_cast<float>(titleLines.size()) * titleLh + 4.0f);
+        float subLh = canvas.measureTextHeight(0.38f) + 2.0f;
+        float headH = static_cast<float>(titleLines.size()) * titleLh + static_cast<float>(subLines.size()) * subLh;
+        if (headH > 0.0f) headH += 4.0f;
+
+        float innerH = headH;
         for (size_t i = 0; i < visible.size(); ++i) {
             if (i > 0) innerH += 6.0f;
             innerH += measureNodeHeight(canvas, session, *visible[i], innerW, enclosingForm, isTopScreen, insideExplicitBranch);
         }
-        float totalH = std::max(28.0f, innerH + pad * 2.0f);
+        float totalH = std::max(clear ? 0.0f : 28.0f, innerH + pad * 2.0f);
 
-        Color bg = (variant == "accent") ? Color{30, 44, 72, 255} : theme_.surface;
-        Color brd = (variant == "accent") ? theme_.primary : theme_.border;
-        canvas.drawRoundedRect(x, y, maxW, totalH, 5.0f, bg, cardDepth);
-        canvas.drawRectOutline(x, y, maxW, totalH, 1.0f, brd, cardDepth);
+        if (!clear) {
+            Color bg = (variant == "accent") ? Color{30, 44, 72, 255}
+                     : (variant == "sunk") ? theme_.bgTop : theme_.surface;
+            Color brd = (variant == "accent") ? theme_.primary : theme_.border;
+            canvas.drawRoundedRect(x, y, maxW, totalH, 5.0f, bg, cardDepth);
+            canvas.drawRectOutline(x, y, maxW, totalH, 1.0f, brd, cardDepth);
+        }
 
         float cy = y + pad;
         for (const auto& tl : titleLines) {
             canvas.drawText(x + pad, cy, 0.50f, theme_.textPrimary, tl, cardDepth + 0.5f);
             cy += titleLh;
         }
-        if (!titleLines.empty()) cy += 4.0f;
+        for (const auto& sl : subLines) {
+            canvas.drawText(x + pad, cy, 0.38f, theme_.textSecondary, sl, cardDepth + 0.5f);
+            cy += subLh;
+        }
+        if (headH > 0.0f) cy += 4.0f;
         for (const auto* child : visible) {
             float h = renderNode(canvas, session, *child, x + pad, cy, innerW,
                                  cardDepth + 0.5f, enclosingForm, collectHits, isTopScreen, insideExplicitBranch);
             if (h > 0.0f) cy += h + 6.0f;
         }
         return std::max(totalH, (cy - y) + pad);
+    }
+
+    // --- Image (no network image decoding on 3DS: labelled placeholder) ---
+    if (t == "Image") {
+        std::string alt = node.getPropString("alt", "Image");
+        float h = 58.0f;
+        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surfaceAlt, baseDepth);
+        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+        float tx = x + 8.0f;
+        if (maxW >= 110.0f) {
+            float ix = x + 8.0f, iy = y + 12.0f;
+            canvas.drawCircle(ix + 30.0f, iy + 7.0f, 5.0f, theme_.warning, baseDepth + 0.5f);
+            canvas.drawTriangle(ix, iy + 34.0f, ix + 15.0f, iy + 12.0f, ix + 30.0f, iy + 34.0f, theme_.success, baseDepth + 0.5f);
+            canvas.drawTriangle(ix + 14.0f, iy + 34.0f, ix + 28.0f, iy + 18.0f, ix + 42.0f, iy + 34.0f, theme_.info, baseDepth + 0.5f);
+            tx = x + 58.0f;
+        }
+        auto lines = wrapText(canvas, alt, 0.38f, x + maxW - tx - 6.0f);
+        float lh = canvas.measureTextHeight(0.38f) + 2.0f;
+        float ty = y + 8.0f;
+        for (size_t i = 0; i < lines.size() && i < 3; ++i) {
+            canvas.drawText(tx, ty, 0.38f, theme_.textPrimary, lines[i], baseDepth + 0.5f);
+            ty += lh;
+        }
+        canvas.drawText(tx, y + h - 14.0f, 0.32f, theme_.textMuted, "image", baseDepth);
+        return h;
     }
 
     // --- Header / CardHeader ---
@@ -1186,61 +1188,110 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
         return h;
     }
 
-    // --- BarChart (Stereoscopic 3D depth bars!) ---
+    // --- BarChart (vertical / horizontal, grouped / stacked; bars float in 3D by height) ---
     if (t == "BarChart") {
         std::string title = node.getPropString("title");
         const openui::Value* labels = node.getProp("labels");
         const openui::Value* series = node.getProp("series");
-        float h = 112.0f;
+        bool stacked = node.getPropBool("stacked");
+        bool horizontal = node.getPropBool("horizontal");
+        bool ready = labels && labels->isArray() && labels->arrVal && !labels->arrVal->empty() &&
+                     series && series->isArray() && series->arrVal && !series->arrVal->empty();
+        size_t nLabels = ready ? labels->arrVal->size() : 0;
+        size_t nSeries = ready ? series->arrVal->size() : 0;
+        float headH = (title.empty() && nSeries < 2) ? 8.0f : 22.0f;
+        float rowH = 15.0f;
+        float h = (horizontal && ready) ? headH + rowH * static_cast<float>(nLabels) + 6.0f : 112.0f;
         float cd = isTopScreen ? theme_.depthChart : 0.0f;
 
         canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
         canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
-        if (!title.empty()) {
-            canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary, title, baseDepth + 0.5f);
+        float legendX = x + maxW - 6.0f;
+        if (ready && nSeries > 1) { // right-aligned legend in the title row
+            for (size_t si = nSeries; si-- > 0;) {
+                std::string nm = truncateText(canvas, (*series->arrVal)[si].getPropString("name"), 0.32f, 60.0f);
+                float nw = canvas.measureTextWidth(nm, 0.32f);
+                legendX -= nw;
+                canvas.drawText(legendX, y + 5.0f, 0.32f, theme_.textSecondary, nm, baseDepth + 0.5f);
+                legendX -= 9.0f;
+                canvas.drawRect(legendX, y + 7.0f, 6.0f, 6.0f, theme_.chartColors[si % 6], baseDepth + 0.5f);
+                legendX -= 6.0f;
+            }
         }
-
-        if (!labels || !labels->isArray() || !labels->arrVal || labels->arrVal->empty() ||
-            !series || !series->isArray() || !series->arrVal || series->arrVal->empty()) {
+        if (!title.empty()) {
+            canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary,
+                            truncateText(canvas, title, 0.42f, legendX - x - 10.0f), baseDepth + 0.5f);
+        }
+        if (!ready) {
             canvas.drawText(x + 8.0f, y + 48.0f, 0.40f, theme_.textMuted, "Streaming chart data...", baseDepth);
             return h;
         }
 
-        double maxVal = 1.0;
-        for (const auto& s : *series->arrVal) {
-            const openui::Value* vals = s.getProp("values");
-            if (vals && vals->isArray() && vals->arrVal) {
-                for (const auto& v : *vals->arrVal) maxVal = std::max(maxVal, v.toNumber());
+        auto valueAt = [&](size_t si, size_t i) -> double {
+            const openui::Value* vals = (*series->arrVal)[si].getProp("values");
+            if (!vals || !vals->isArray() || !vals->arrVal || i >= vals->arrVal->size()) return 0.0;
+            return std::max(0.0, (*vals->arrVal)[i].toNumber());
+        };
+        double maxVal = 1e-9;
+        for (size_t i = 0; i < nLabels; ++i) {
+            double sum = 0.0;
+            for (size_t si = 0; si < nSeries; ++si) {
+                double v = valueAt(si, i);
+                sum += v;
+                if (!stacked) maxVal = std::max(maxVal, v);
             }
+            if (stacked) maxVal = std::max(maxVal, sum);
+        }
+
+        if (horizontal) {
+            float labelW = std::min(maxW * 0.34f, 110.0f);
+            float plotX = x + 8.0f + labelW;
+            float plotW = maxW - labelW - 52.0f;
+            for (size_t i = 0; i < nLabels; ++i) {
+                float ry = y + headH + rowH * static_cast<float>(i);
+                canvas.drawText(x + 7.0f, ry + 2.0f, 0.34f, theme_.textSecondary,
+                                truncateText(canvas, (*labels->arrVal)[i].toDisplayString(), 0.34f, labelW - 4.0f), baseDepth);
+                float bx = plotX;
+                float barH = stacked ? 10.0f : std::max(3.0f, 10.0f / static_cast<float>(nSeries));
+                double total = 0.0;
+                for (size_t si = 0; si < nSeries; ++si) {
+                    double v = valueAt(si, i);
+                    total += v;
+                    float bw = std::max(2.0f, static_cast<float>(v / maxVal) * plotW);
+                    float by = stacked ? ry + 2.0f : ry + 2.0f + barH * static_cast<float>(si);
+                    float depth = cd * (0.5f + 0.5f * static_cast<float>(v / maxVal));
+                    canvas.drawRect(bx, by, bw, barH - (stacked ? 0.0f : 1.0f), theme_.chartColors[si % 6], depth);
+                    if (stacked) bx += bw;
+                }
+                std::string vs = openui::jsNumberToString(std::round((stacked ? total : valueAt(0, i)) * 10.0) / 10.0);
+                float endX = stacked ? bx : plotX + static_cast<float>(valueAt(0, i) / maxVal) * plotW;
+                canvas.drawText(endX + 4.0f, ry + 2.0f, 0.32f, theme_.textPrimary, vs, baseDepth + 0.5f);
+            }
+            return h;
         }
 
         float plotX = x + 10.0f;
-        float plotY = y + (title.empty() ? 14.0f : 22.0f);
+        float plotY = y + headH + 6.0f;
         float plotW = maxW - 20.0f;
         float plotH = h - (plotY - y) - 20.0f;
-
         for (int g = 0; g <= 2; ++g) {
             float gy = plotY + plotH * (static_cast<float>(g) / 2.0f);
             canvas.drawLine(plotX, gy, plotX + plotW, gy, 1.0f, theme_.border.withAlpha(110), baseDepth);
         }
-
-        size_t nLabels = labels->arrVal->size();
-        size_t nSeries = series->arrVal->size();
         float groupW = plotW / static_cast<float>(nLabels);
-        float barW = std::max(4.0f, (groupW - 6.0f) / static_cast<float>(nSeries));
-
+        float barW = stacked ? std::max(4.0f, groupW - 6.0f)
+                             : std::max(4.0f, (groupW - 6.0f) / static_cast<float>(nSeries));
         for (size_t i = 0; i < nLabels; ++i) {
             float gx = plotX + static_cast<float>(i) * groupW + 3.0f;
+            float stackTop = plotY + plotH;
             for (size_t si = 0; si < nSeries; ++si) {
-                const openui::Value* vals = (*series->arrVal)[si].getProp("values");
-                double v = (vals && vals->isArray() && vals->arrVal && i < vals->arrVal->size())
-                           ? (*vals->arrVal)[i].toNumber() : 0.0;
-                float bh = std::max(2.0f, static_cast<float>(v / maxVal) * plotH);
-                float bx = gx + static_cast<float>(si) * barW;
-                float by = plotY + plotH - bh;
-                Color col = theme_.chartColors[si % 6];
+                double v = valueAt(si, i);
+                float bh = std::max(stacked ? 0.0f : 2.0f, static_cast<float>(v / maxVal) * plotH);
+                float bx = stacked ? gx : gx + static_cast<float>(si) * barW;
+                float by = stacked ? stackTop - bh : plotY + plotH - bh;
                 float barDepth = cd * (0.5f + 0.5f * (bh / plotH));
-                canvas.drawRect(bx, by, std::max(3.0f, barW - 2.0f), bh, col, barDepth);
+                canvas.drawRect(bx, by, std::max(3.0f, barW - 2.0f), bh, theme_.chartColors[si % 6], barDepth);
+                if (stacked) stackTop -= bh;
             }
             std::string lbl = (*labels->arrVal)[i].toDisplayString();
             canvas.drawText(gx, plotY + plotH + 4.0f, 0.34f, theme_.textSecondary,
@@ -1293,6 +1344,18 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
             if (!vals || !vals->isArray() || !vals->arrVal) continue;
             Color col = theme_.chartColors[si % 6];
             float lineDepth = cd + static_cast<float>(si) * 0.6f;
+            if (node.getPropBool("area")) {
+                float baseY = plotY + plotH;
+                for (size_t i = 1; i < std::min(n, vals->arrVal->size()); ++i) {
+                    float x0 = plotX + (static_cast<float>(i - 1) / static_cast<float>(n - 1)) * plotW;
+                    float x1 = plotX + (static_cast<float>(i) / static_cast<float>(n - 1)) * plotW;
+                    float y0 = plotY + plotH - static_cast<float>((*vals->arrVal)[i - 1].toNumber() / maxVal) * plotH;
+                    float y1 = plotY + plotH - static_cast<float>((*vals->arrVal)[i].toNumber() / maxVal) * plotH;
+                    Color fill = col.withAlpha(70);
+                    canvas.drawTriangle(x0, y0, x1, y1, x1, baseY, fill, lineDepth - 0.5f);
+                    canvas.drawTriangle(x0, y0, x1, baseY, x0, baseY, fill, lineDepth - 0.5f);
+                }
+            }
 
             for (size_t i = 0; i < std::min(n, vals->arrVal->size()); ++i) {
                 float px = plotX + (static_cast<float>(i) / static_cast<float>(n - 1)) * plotW;
@@ -1306,56 +1369,81 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
             }
         }
 
-        for (size_t i = 0; i < n; ++i) {
+        size_t labelStep = std::max<size_t>(1, (n + 6) / 7); // at most ~7 x-axis labels
+        for (size_t i = 0; i < n; i += labelStep) {
             float px = plotX + (static_cast<float>(i) / static_cast<float>(n - 1)) * plotW;
-            std::string lbl = (*labels->arrVal)[i].toDisplayString();
+            std::string lbl = truncateText(canvas, (*labels->arrVal)[i].toDisplayString(), 0.34f,
+                                           plotW / static_cast<float>((n + labelStep - 1) / labelStep));
             canvas.drawText(px - 6.0f, plotY + plotH + 4.0f, 0.34f, theme_.textSecondary, lbl, baseDepth);
         }
         return h;
     }
 
-    // --- PieChart (Stereoscopic 3D floating pie!) ---
+    // --- PieChart (pie / donut floating in 3D, or a single stacked bar) ---
     if (t == "PieChart") {
         std::string title = node.getPropString("title");
+        std::string variant = node.getPropString("variant");
         const openui::Value* slices = node.getProp("slices");
-        float h = 104.0f;
+        size_t nSlices = (slices && slices->isArray() && slices->arrVal) ? slices->arrVal->size() : 0;
         float cd = isTopScreen ? theme_.depthChart : 0.0f;
-
-        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
-        if (!title.empty()) {
-            canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary, title, baseDepth + 0.5f);
-        }
-        if (!slices || !slices->isArray() || !slices->arrVal || slices->arrVal->empty()) return h;
+        float headH = title.empty() ? 8.0f : 22.0f;
 
         double total = 0.0;
-        for (const auto& sl : *slices->arrVal) total += std::max(0.0, sl.getPropNumber("value", 0.0));
+        for (size_t i = 0; i < nSlices; ++i) total += std::max(0.0, (*slices->arrVal)[i].getPropNumber("value", 0.0));
         if (total <= 0.0) total = 1.0;
+        auto legendText = [&](size_t i, double v) {
+            char lbuf[96];
+            std::snprintf(lbuf, sizeof(lbuf), "%s (%d%%)",
+                          (*slices->arrVal)[i].getPropString("label").c_str(),
+                          static_cast<int>(std::round((v / total) * 100.0)));
+            return std::string(lbuf);
+        };
+
+        if (variant == "bar") {
+            size_t rows = (nSlices + 1) / 2;
+            float h = headH + 16.0f + 6.0f + static_cast<float>(rows) * 13.0f + 6.0f;
+            canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
+            canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+            if (!title.empty()) canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary, title, baseDepth + 0.5f);
+            float bx = x + 8.0f, bw = maxW - 16.0f, by = y + headH;
+            for (size_t i = 0; i < nSlices; ++i) {
+                double v = std::max(0.0, (*slices->arrVal)[i].getPropNumber("value", 0.0));
+                float w = static_cast<float>(v / total) * bw;
+                canvas.drawRect(bx, by, w, 14.0f, theme_.chartColors[i % 6], cd);
+                bx += w;
+                float lx = x + 8.0f + (i % 2) * (maxW * 0.5f);
+                float ly = by + 20.0f + static_cast<float>(i / 2) * 13.0f;
+                canvas.drawRect(lx, ly + 2.0f, 7.0f, 7.0f, theme_.chartColors[i % 6], baseDepth + 0.5f);
+                canvas.drawText(lx + 11.0f, ly, 0.34f, theme_.textPrimary,
+                                truncateText(canvas, legendText(i, v), 0.34f, maxW * 0.5f - 24.0f), baseDepth + 0.5f);
+            }
+            return h;
+        }
+
+        float h = std::max(104.0f, headH + static_cast<float>(nSlices) * 14.0f + 6.0f);
+        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
+        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+        if (!title.empty()) canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary, title, baseDepth + 0.5f);
+        if (nSlices == 0) return h;
 
         float cx = x + 48.0f;
-        float cy = y + 58.0f;
+        float cy = y + std::max(58.0f, h * 0.5f + 4.0f);
         float r = 34.0f;
         float angle = -PI_F * 0.5f;
-        float legY = y + 22.0f;
-
-        for (size_t i = 0; i < slices->arrVal->size(); ++i) {
-            const auto& sl = (*slices->arrVal)[i];
-            double v = std::max(0.0, sl.getPropNumber("value", 0.0));
+        float legY = y + headH;
+        for (size_t i = 0; i < nSlices; ++i) {
+            double v = std::max(0.0, (*slices->arrVal)[i].getPropNumber("value", 0.0));
             float span = static_cast<float>(v / total) * 2.0f * PI_F;
             Color col = theme_.chartColors[i % 6];
             canvas.drawPieSlice(cx, cy, r, angle, angle + span, col, cd);
             angle += span;
-
             float lx = x + 98.0f;
             canvas.drawRect(lx, legY + 2.0f, 7.0f, 7.0f, col, baseDepth + 0.5f);
-            char lbuf[64];
-            std::snprintf(lbuf, sizeof(lbuf), "%s (%d%%)",
-                          sl.getPropString("label").c_str(), static_cast<int>((v / total) * 100.0));
             canvas.drawText(lx + 11.0f, legY, 0.38f, theme_.textPrimary,
-                            truncateText(canvas, lbuf, 0.38f, maxW - 114.0f), baseDepth + 0.5f);
+                            truncateText(canvas, legendText(i, v), 0.38f, maxW - 114.0f), baseDepth + 0.5f);
             legY += 14.0f;
         }
-        canvas.drawCircle(cx, cy, 13.0f, theme_.surface, cd + 0.3f);
+        if (variant != "pie") canvas.drawCircle(cx, cy, 13.0f, theme_.surface, cd + 0.3f);
         return h;
     }
 
@@ -1371,6 +1459,13 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
         }
         float rowH = 16.0f;
         float colW = maxW / static_cast<float>(nCols);
+        std::string tableTitle = node.getPropString("title");
+        float titleH = 0.0f;
+        if (!tableTitle.empty()) {
+            canvas.drawText(x, y, 0.42f, theme_.textPrimary, truncateText(canvas, tableTitle, 0.42f, maxW), baseDepth);
+            titleH = 16.0f;
+            y += titleH;
+        }
         float totalH = rowH * static_cast<float>(nRows + 1);
 
         canvas.drawRoundedRect(x, y, maxW, totalH, 4.0f, theme_.surface, baseDepth);
@@ -1395,7 +1490,7 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
             }
         }
         canvas.drawRectOutline(x, y, maxW, totalH, 1.0f, theme_.border, baseDepth);
-        return totalH;
+        return totalH + titleH;
     }
 
     // --- ListBlock ---
@@ -1407,9 +1502,22 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
             canvas.drawText(x, cy, 0.44f, theme_.textSecondary, title, baseDepth);
             cy += 15.0f;
         }
+        bool numbered = node.getPropBool("numbered");
         if (items && items->isArray() && items->arrVal) {
+            int num = 0;
             for (const auto& item : *items->arrVal) {
-                float h = renderNode(canvas, session, item, x, cy, maxW, baseDepth,
+                const openui::Value* drawn = &item;
+                openui::Value prefixed;
+                if (numbered && item.isComponent() && item.compVal && item.compVal->type == "ListItem") {
+                    ++num;
+                    openui::ComponentInstance ci = *item.compVal;
+                    for (auto& kv : ci.props) {
+                        if (kv.first == "title") kv.second = openui::Value::makeString(std::to_string(num) + ". " + kv.second.toDisplayString());
+                    }
+                    prefixed = openui::Value::makeComponent(std::move(ci));
+                    drawn = &prefixed;
+                }
+                float h = renderNode(canvas, session, *drawn, x, cy, maxW, baseDepth,
                                      enclosingForm, collectHits, isTopScreen, insideExplicitBranch);
                 if (h > 0.0f) cy += h + 4.0f;
             }
@@ -1569,6 +1677,13 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
         const openui::Value* btns = node.getProp("buttons");
         if (!btns || !btns->isArray() || !btns->arrVal || btns->arrVal->empty()) return 0.0f;
         float gap = 6.0f;
+        if (node.getPropString("direction") == "column") {
+            float cy = y;
+            for (const auto& b : *btns->arrVal) {
+                cy += renderNode(canvas, session, b, x, cy, maxW, baseDepth, enclosingForm, collectHits, isTopScreen, true) + gap;
+            }
+            return std::max(0.0f, cy - y - gap);
+        }
         float bw = (maxW - gap * static_cast<float>(btns->arrVal->size() - 1)) / static_cast<float>(btns->arrVal->size());
         float cx = x;
         float maxH = 0.0f;
@@ -1690,19 +1805,43 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
         return h;
     }
 
-    // --- Switch ---
+    // --- Switch / checkbox ---
     if (t == "Switch") {
         std::string name = node.getPropString("name");
         std::string label = node.getPropString("label");
+        std::string desc = node.getPropString("description");
+        bool checkbox = (node.getPropString("style") == "checkbox");
         const openui::Value* valProp = node.getProp("value");
-        bool on = resolveBindingBool(session, valProp, enclosingForm, name);
+        bool on;
+        if (valProp && valProp->isBinding() && valProp->bindVal) {
+            on = session.getState(valProp->bindVal->stateName).toBoolean();
+        } else {
+            openui::Value fv = name.empty() ? openui::Value::makeNull() : session.getFormField(enclosingForm, name);
+            on = fv.isNull() ? node.getPropBool("defaultValue") : fv.toBoolean();
+        }
 
-        float h = 22.0f;
-        canvas.drawText(x, y + 4.0f, 0.42f, theme_.textPrimary,
-                        truncateText(canvas, label, 0.42f, maxW - 40.0f), baseDepth);
-        float px = x + maxW - 32.0f;
-        canvas.drawRoundedRect(px, y + 3.0f, 30.0f, 15.0f, 7.0f, on ? theme_.success : theme_.secondary, baseDepth);
-        canvas.drawCircle(on ? (px + 22.0f) : (px + 8.0f), y + 10.5f, 5.5f, theme_.textPrimary, baseDepth + 0.5f);
+        float textX = checkbox ? x + 20.0f : x;
+        float textW = maxW - (checkbox ? 22.0f : 40.0f);
+        auto descLines = desc.empty() ? std::vector<std::string>{} : wrapText(canvas, desc, 0.34f, textW);
+        float h = 22.0f + static_cast<float>(descLines.size()) * 11.0f;
+        if (checkbox) {
+            canvas.drawRoundedRect(x + 1.0f, y + 3.0f, 14.0f, 14.0f, 3.0f, on ? theme_.primary : theme_.surfaceAlt, baseDepth);
+            canvas.drawRectOutline(x + 1.0f, y + 3.0f, 14.0f, 14.0f, 1.0f, on ? theme_.primary : theme_.border, baseDepth);
+            if (on) {
+                canvas.drawLine(x + 4.0f, y + 10.0f, x + 7.0f, y + 13.5f, 2.0f, theme_.textPrimary, baseDepth + 0.5f);
+                canvas.drawLine(x + 7.0f, y + 13.5f, x + 12.5f, y + 6.0f, 2.0f, theme_.textPrimary, baseDepth + 0.5f);
+            }
+        } else {
+            float px = x + maxW - 32.0f;
+            canvas.drawRoundedRect(px, y + 3.0f, 30.0f, 15.0f, 7.0f, on ? theme_.success : theme_.secondary, baseDepth);
+            canvas.drawCircle(on ? (px + 22.0f) : (px + 8.0f), y + 10.5f, 5.5f, theme_.textPrimary, baseDepth + 0.5f);
+        }
+        canvas.drawText(textX, y + 4.0f, 0.42f, theme_.textPrimary, truncateText(canvas, label, 0.42f, textW), baseDepth);
+        float dy = y + 19.0f;
+        for (const auto& l : descLines) {
+            canvas.drawText(textX, dy, 0.34f, theme_.textMuted, l, baseDepth);
+            dy += 11.0f;
+        }
 
         if (collectHits) {
             InteractiveWidget w;
@@ -1711,6 +1850,7 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
             w.label = label;
             w.formName = enclosingForm;
             w.fieldName = name;
+            w.extraData = openui::Value::makeBool(on);
             if (valProp && valProp->isBinding() && valProp->bindVal) {
                 w.bindingState = valProp->bindVal->stateName;
             }
@@ -1719,19 +1859,69 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
         return h;
     }
 
+    // --- RadioGroup ---
+    if (t == "RadioGroup") {
+        std::string name = node.getPropString("name");
+        const openui::Value* items = node.getProp("items");
+        const openui::Value* valProp = node.getProp("value");
+        const openui::Value* rulesProp = node.getProp("rules");
+        std::string cur = resolveBindingOrValue(session, valProp, enclosingForm, name);
+        if (cur.empty()) cur = node.getPropString("defaultValue");
+        if (!items || !items->isArray() || !items->arrVal) return 0.0f;
+
+        float cy = y;
+        for (const auto& it : *items->arrVal) {
+            std::string value = it.getPropString("value");
+            std::string label = it.getPropString("label", value);
+            std::string desc = it.getPropString("description");
+            auto descLines = desc.empty() ? std::vector<std::string>{} : wrapText(canvas, desc, 0.34f, maxW - 24.0f);
+            float rowH = 20.0f + static_cast<float>(descLines.size()) * 11.0f;
+            bool selected = (value == cur);
+            canvas.drawCircle(x + 8.0f, cy + 9.0f, 6.5f, selected ? theme_.primary : theme_.border, baseDepth);
+            canvas.drawCircle(x + 8.0f, cy + 9.0f, 5.0f, selected ? theme_.primary : theme_.bgBottom, baseDepth);
+            if (selected) canvas.drawCircle(x + 8.0f, cy + 9.0f, 2.5f, theme_.textPrimary, baseDepth + 0.5f);
+            canvas.drawText(x + 20.0f, cy + 3.0f, 0.42f, theme_.textPrimary,
+                            truncateText(canvas, label, 0.42f, maxW - 24.0f), baseDepth);
+            float dy = cy + 17.0f;
+            for (const auto& l : descLines) {
+                canvas.drawText(x + 20.0f, dy, 0.34f, theme_.textMuted, l, baseDepth);
+                dy += 11.0f;
+            }
+            if (collectHits) {
+                InteractiveWidget w;
+                w.kind = InteractiveWidget::Kind::Radio;
+                w.bounds = {x, cy, maxW, rowH};
+                w.label = label;
+                w.formName = enclosingForm;
+                w.fieldName = name;
+                w.extraData = openui::Value::makeString(value);
+                if (rulesProp) w.rules = *rulesProp;
+                if (valProp && valProp->isBinding() && valProp->bindVal) {
+                    w.bindingState = valProp->bindVal->stateName;
+                }
+                widgets_.push_back(std::move(w));
+            }
+            cy += rowH + 2.0f;
+        }
+        return std::max(0.0f, cy - y - 2.0f);
+    }
+
     // --- Slider ---
     if (t == "Slider") {
         std::string name = node.getPropString("name");
+        std::string label = node.getPropString("label", name);
         double minV = node.getPropNumber("min", 0.0);
         double maxV = node.getPropNumber("max", 100.0);
-        double step = node.getPropNumber("step", 5.0);
+        double step = node.getPropNumber("step", 0.0);
+        if (step <= 0.0) step = std::max(1.0, (maxV - minV) / 20.0);
         const openui::Value* valProp = node.getProp("value");
-        double cur = resolveBindingNumber(session, valProp, enclosingForm, name, minV);
+        double cur = resolveBindingNumber(session, valProp, enclosingForm, name,
+                                          node.getPropNumber("defaultValue", minV));
         float frac = (maxV > minV) ? std::clamp(static_cast<float>((cur - minV) / (maxV - minV)), 0.0f, 1.0f) : 0.0f;
 
         float h = 28.0f;
-        std::string hdr = name + ": " + openui::jsNumberToString(cur);
-        canvas.drawText(x, y, 0.38f, theme_.textSecondary, hdr, baseDepth);
+        std::string hdr = label + ": " + openui::jsNumberToString(cur);
+        canvas.drawText(x, y, 0.38f, theme_.textSecondary, truncateText(canvas, hdr, 0.38f, maxW), baseDepth);
         float ty = y + 16.0f;
         canvas.drawRoundedRect(x, ty, maxW, 6.0f, 3.0f, theme_.surfaceAlt, baseDepth);
         canvas.drawRoundedRect(x, ty, std::max(6.0f, maxW * frac), 6.0f, 3.0f, theme_.primary, baseDepth + 0.5f);
@@ -1749,7 +1939,8 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
             w.extraData = openui::Value::makeObject({
                 {"min", openui::Value::makeNumber(minV)},
                 {"max", openui::Value::makeNumber(maxV)},
-                {"step", openui::Value::makeNumber(step)}
+                {"step", openui::Value::makeNumber(step)},
+                {"current", openui::Value::makeNumber(cur)}
             });
             widgets_.push_back(std::move(w));
         }

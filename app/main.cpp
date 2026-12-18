@@ -1,4 +1,5 @@
 #include "app/demos.hpp"
+#include "app/screens.hpp"
 #include "openui/runtime.hpp"
 #include "openui3ds/hardware.hpp"
 #include "openui3ds/llm_host.hpp"
@@ -11,8 +12,14 @@
 #include "openui3ds/sdl2_canvas.hpp"
 #endif
 
+#include <dirent.h>
+
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <sstream>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -23,9 +30,64 @@
 using namespace openui;
 using namespace openui3ds;
 
+#ifdef __3DS__
+static const char* kExamplesDir = "sdmc:/3ds/openui3ds/examples";
+#else
+static const char* kExamplesDir = "examples";
+#endif
+
+static bool readTextFile(const std::string& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+static DemoProgram demoFromFile(const std::string& path, const std::string& source) {
+    std::string name = path.substr(path.find_last_of('/') + 1);
+    if (name.size() > 4) name = name.substr(0, name.size() - 4);
+    return {name, path, source, ""};
+}
+
+// Every *.oui file in the examples folder becomes a demo, so anyone can stream their own
+// OpenUI Lang through the renderer without rebuilding.
+static void appendExampleFiles(std::vector<DemoProgram>& demos, const std::string& dir) {
+    DIR* d = opendir(dir.c_str());
+    if (!d) return;
+    std::vector<std::string> files;
+    while (dirent* e = readdir(d)) {
+        std::string n = e->d_name;
+        if (n.size() > 4 && n.compare(n.size() - 4, 4, ".oui") == 0) files.push_back(dir + "/" + n);
+    }
+    closedir(d);
+    std::sort(files.begin(), files.end());
+    for (const auto& f : files) {
+        std::string src;
+        if (readTextFile(f, src)) demos.push_back(demoFromFile(f, src));
+    }
+}
+
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    // Desktop flags: --demo <n|name>, --file <program.oui>, --inspector, --setup [step], --voice,
+    //                --screenshot <out.bmp>
+    std::string argDemo, argFile, argShot;
+    bool argInspector = false;
+    bool argVoice = false;
+    int argSetup = -1;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        if (a == "--demo" && i + 1 < argc) argDemo = argv[++i];
+        else if (a == "--file" && i + 1 < argc) argFile = argv[++i];
+        else if (a == "--screenshot" && i + 1 < argc) argShot = argv[++i];
+        else if (a == "--inspector") argInspector = true;
+        else if (a == "--voice") argVoice = true;
+        else if (a == "--setup") {
+            argSetup = 0;
+            if (i + 1 < argc && std::isdigit(static_cast<unsigned char>(argv[i + 1][0]))) argSetup = std::atoi(argv[++i]) - 1;
+        }
+    }
 
     HttpStreamClient::initNetwork();
 
@@ -101,6 +163,24 @@ int main(int argc, char** argv) {
     });
 
     auto demos = getShowcaseDemos();
+    appendExampleFiles(demos, kExamplesDir);
+    size_t startDemo = 0;
+    if (!argFile.empty()) {
+        std::string src;
+        if (!readTextFile(argFile, src)) {
+            std::cerr << "Cannot read " << argFile << "\n";
+            return 1;
+        }
+        demos.push_back(demoFromFile(argFile, src));
+        startDemo = demos.size() - 1;
+    } else if (!argDemo.empty()) {
+        for (size_t i = 0; i < demos.size(); ++i) {
+            if (demos[i].name == argDemo) startDemo = i;
+        }
+        if (std::isdigit(static_cast<unsigned char>(argDemo[0]))) {
+            startDemo = static_cast<size_t>(std::max(1, std::atoi(argDemo.c_str())) - 1) % demos.size();
+        }
+    }
     size_t demoIdx = 0;
     bool patchApplied = false;
     bool liveAiMode = false;
@@ -159,20 +239,27 @@ int main(int argc, char** argv) {
         }
     };
 
+    auto sendPrompt = [&](const std::string& prompt) {
+        streamer.stop();
+        liveAiMode = true;
+        activePrompt = prompt;
+        renderer.resetView();
+        if (llmHost.sendUserPrompt(prompt, session)) {
+            lastToast = "AI Streaming...";
+        } else {
+            lastToast = llmHost.lastError();
+        }
+    };
+
     auto openAskAIPrompt = [&]() {
         std::string prompt;
         if (canvas.openKeyboard("Ask AI to build a 3DS UI", "", prompt) && !prompt.empty()) {
-            streamer.stop();
-            liveAiMode = true;
-            activePrompt = prompt;
-            renderer.resetView();
-            if (llmHost.sendUserPrompt(prompt, session)) {
-                lastToast = "AI Streaming...";
-            } else {
-                lastToast = llmHost.lastError();
-            }
+            sendPrompt(prompt);
         }
     };
+
+    SetupWizard setup(canvas, renderer.theme(), llmHost);
+    VoiceOverlay voice(canvas, renderer.theme(), llmHost);
 
     // Wire persistent bottom touch dock buttons
     renderer.setDockCallback([&](DockAction act) {
@@ -182,6 +269,8 @@ int main(int argc, char** argv) {
             loadDemo((demoIdx + 1) % demos.size(), true);
         } else if (act == DockAction::AskAI) {
             openAskAIPrompt();
+        } else if (act == DockAction::Voice) {
+            voice.begin();
         } else if (act == DockAction::SignInChatGPT) {
             loginOverlay = true;
             if (llmHost.isSignedInWithChatGPT()) {
@@ -354,8 +443,14 @@ int main(int argc, char** argv) {
         canvas.endFrame();
     };
 
-    // Start with progressive streaming of Demo 0!
-    loadDemo(0, true);
+    // Start by streaming the first demo (or render it at once for a screenshot)
+    loadDemo(startDemo, argShot.empty());
+    if (argInspector) renderer.cycleBottomMode();
+    if (argSetup >= 0) setup.open(argSetup);
+    else if (!llmHost.setupComplete() && argShot.empty()) setup.open();
+    if (argVoice) voice.begin();
+    int frameCount = 0;
+    (void)frameCount;
 
     InputState input;
     while (true) {
@@ -363,6 +458,13 @@ int main(int argc, char** argv) {
         if (input.quitRequested || (input.keysDown & InputState::BTN_START)) {
             break;
         }
+#ifndef __3DS__
+        if (!argShot.empty()) {
+            if (frameCount == 4) canvas.requestScreenshot(argShot);
+            else if (frameCount > 4 && !canvas.screenshotPending()) break;
+            ++frameCount;
+        }
+#endif
 
         uint64_t nowMs = canvas.nowMs();
         hardware.update(nowMs, input.slider3D);
@@ -457,6 +559,24 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        // First-run setup wizard (SELECT reopens it)
+        if (setup.active()) {
+            if (setup.handleInput(input) == SetupWizard::Request::ChatGPTSignIn) {
+                loginOverlay = true;
+                llmHost.startChatGPTLogin();
+            }
+            if (setup.active()) setup.render();
+            continue;
+        }
+
+        // Voice prompt: record -> Whisper -> review -> send
+        if (voice.active()) {
+            std::string spoken;
+            if (voice.handleInput(input, spoken)) sendPrompt(spoken);
+            if (voice.active()) voice.render();
+            continue;
+        }
+
         renderer.setSignedInBadge(llmHost.isSignedInWithChatGPT());
 
         // L / R: Switch between showcase demos (with progressive streaming!)
@@ -480,11 +600,7 @@ int main(int argc, char** argv) {
                 patchApplied = true;
                 lastToast = "Applied OpenUI Patch!";
             } else {
-                std::string ep = llmHost.endpoint();
-                if (canvas.openKeyboard("LLM Endpoint URL (saved)", ep, ep) && !ep.empty()) {
-                    llmHost.setEndpoint(ep);
-                    lastToast = "Saved Endpoint";
-                }
+                setup.open(1);
             }
         }
 
@@ -523,7 +639,7 @@ int main(int argc, char** argv) {
         }
         char rightBuf[48];
         if (liveAiMode) {
-            std::snprintf(rightBuf, sizeof(rightBuf), "Turn %zu | [SEL] URL",
+            std::snprintf(rightBuf, sizeof(rightBuf), "Turn %zu | [SEL] Setup",
                           (llmHost.history().size() + 1) / 2);
         } else {
             std::snprintf(rightBuf, sizeof(rightBuf), "[L/R] %zu/%zu [X]Stream",

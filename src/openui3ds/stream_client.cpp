@@ -93,6 +93,24 @@ void HttpStreamClient::shutdownNetwork() {
     g_netInitialized = false;
 }
 
+void applyTlsOptions(CURL* easy) {
+#ifdef __3DS__
+    // On 3DS, use bundled SD card CA store if present; otherwise allow mbedTLS handshake
+    // without a system CA store so direct HTTPS to OpenAI/Gemini/OpenRouter works out of the box.
+    std::ifstream caCheck("sdmc:/3ds/openui3ds/cacert.pem");
+    if (caCheck.good()) {
+        curl_easy_setopt(easy, CURLOPT_CAINFO, "sdmc:/3ds/openui3ds/cacert.pem");
+        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 2L);
+    } else {
+        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 0L);
+    }
+#else
+    (void)easy;
+#endif
+}
+
 HttpStreamClient::~HttpStreamClient() {
     cancel();
 }
@@ -255,19 +273,7 @@ bool HttpStreamClient::startPost(const std::string& url, const std::string& json
     curl_easy_setopt(easy_, CURLOPT_LOW_SPEED_TIME, 30L);
     curl_easy_setopt(easy_, CURLOPT_USERAGENT, "OpenUI-3DS/1.0");
 
-#ifdef __3DS__
-    // On 3DS, use bundled SD card CA store if present; otherwise allow mbedTLS handshake
-    // without a system CA store so direct HTTPS to OpenAI/Gemini/OpenRouter works out of the box.
-    std::ifstream caCheck("sdmc:/3ds/openui3ds/cacert.pem");
-    if (caCheck.good()) {
-        curl_easy_setopt(easy_, CURLOPT_CAINFO, "sdmc:/3ds/openui3ds/cacert.pem");
-        curl_easy_setopt(easy_, CURLOPT_SSL_VERIFYPEER, 1L);
-        curl_easy_setopt(easy_, CURLOPT_SSL_VERIFYHOST, 2L);
-    } else {
-        curl_easy_setopt(easy_, CURLOPT_SSL_VERIFYPEER, 0L);
-        curl_easy_setopt(easy_, CURLOPT_SSL_VERIFYHOST, 0L);
-    }
-#endif
+    applyTlsOptions(easy_);
 
     curl_multi_add_handle(multi_, easy_);
     active_ = true;

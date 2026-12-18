@@ -5,14 +5,30 @@ Native C++17 [OpenUI Lang 1.0](https://github.com/thesysdev/openui) parser, runt
 The repo is split into two libraries and a showcase app:
 
 - `libopenui` (`include/openui/`, `src/openui/`): platform-independent C++17 OpenUI Lang 1.0 lexer, streaming parser (`autoClose`, statement caching, `mergeStatements`), evaluator (all 14 `@` built-ins, ECMA-262 coercion, `$state`, forms, all 9 validation rules, `Query`/`Mutation`, error recovery). Passes **59/59** official OpenUI 1.0 conformance fixtures.
-- `libopenui3ds` (`include/openui3ds/`, `src/openui3ds/`): layout engine and 29-component renderer targeting Citro2D/Citro3D on 3DS (`#ifdef __3DS__`) and an SDL2 dual-screen simulator on macOS/Linux (`#ifndef __3DS__`).
-- `app/`: homebrew app with 5 built-in offline demos, live progressive streaming playback, and direct HTTPS LLM streaming over 3DS Wi-Fi.
+- `libopenui3ds` (`include/openui3ds/`, `src/openui3ds/`): layout engine and renderer for 64 components (the official OpenUI `openuiLibrary` set plus 3DS additions) targeting Citro2D/Citro3D on 3DS (`#ifdef __3DS__`) and an SDL2 dual-screen simulator on macOS/Linux (`#ifndef __3DS__`).
+- `app/`: homebrew app with 6 built-in offline demos, a first-run setup wizard, voice prompts, live progressive streaming playback, and direct HTTPS LLM streaming over 3DS Wi-Fi.
+
+## Official component names
+
+Output written for OpenUI's React library renders here unchanged. The parser registers the official signatures (`Stat`, `TextContent`, `HorizontalBarChart`, `AreaChart`, `RadarChart`, `RadialChart`, `SingleStackedBarChart`, `Steps`, `Accordion`, `Modal`, `EntityList`, `RadioGroup`, `CheckBoxGroup`, `SwitchGroup`, `TextArea`, `DatePicker`, `MarkDownRenderer`, `ImageBlock`, and the rest), and a normalization pass (`src/openui3ds/normalize.cpp`) maps each one onto a native 3DS widget. The framework-example forms (`Row`, `Card(title, children, description)`, `Chart(type, labels, series)`) and the older 3DS argument orders still work.
+
+The contest sample renders as-is:
+
+```
+root = Card([h, s, b])
+h = CardHeader("All green")
+s = Stat("Tests", "188")
+b = Button("Ship it")
+```
+
+More samples are in [`examples/`](examples/). The simulator loads them as extra demos after the built-in ones; on a 3DS, copy them to `sdmc:/3ds/openui3ds/examples/`.
 
 ## How it uses the 3DS
 
 - **Dual-screen routing**: visual components (`Header`, `Metric`, `BarChart`, `LineChart`, `PieChart`, `Table`, `Text`, `Callout`, `CodeBlock`, `ProgressBar`) render on the 400x240 top screen. Interactive controls (`Form`, `Input`, `Select`, `Slider`, `Switch`, `Button`, `Tabs` strip) route to the 320x240 bottom touchscreen. Models can also place elements explicitly with `DualScreen(top, bottom)`.
 - **Stereoscopic 3D and motion**: top screen renders left/right eye passes scaled by `osGet3DSliderState()`, plus accelerometer/gyroscope tilt parallax on elevated cards and charts.
 - **Hardware telemetry as an OpenUI Query**: registers `Query("3ds_hardware", {}, defaults, refreshSeconds)` using `ptmu`, `ac`, and `hid` (battery %, charging, Wi-Fi bars, 3D slider, accelerometer/gyro, uptime).
+- **Voice prompts**: tap **Mic** on the dock and speak. The app records 16 kHz PCM from the 3DS microphone (`MICU`), wraps it as WAV, and uploads it to Groq's free `whisper-large-v3-turbo` transcription endpoint over the same Wi-Fi HTTPS stack. You can review or edit the transcript before it's sent to the model.
 - **Keyboard and links**: tapping an `Input` opens the system `swkbd` applet. Tapping an `@OpenUrl` button (or an extracted web citation) shows a scannable QR code on the top screen with an option to launch the 3DS browser applet.
 - **Direct Wi-Fi HTTPS**: links `3ds-curl` + `3ds-mbedtls` with non-blocking `curl_multi_perform()` so the 3DS calls OpenAI, OpenRouter, Gemini, or local Ollama directly without a LAN proxy.
 
@@ -51,9 +67,17 @@ git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
 
 # Launch the dual-screen 3DS simulator
 ./build/openui3ds_sim
+
+# Useful flags
+./build/openui3ds_sim --demo 5               # start on a demo (number or name)
+./build/openui3ds_sim --file examples/sales-kpis.oui
+./build/openui3ds_sim --demo 5 --screenshot out.bmp   # render once, save both screens
+./build/openui3ds_sim --setup 3              # open the setup wizard at a step
 ```
 
 ## Connecting an LLM
+
+On first launch a setup wizard walks through connecting a model and an optional Groq key for voice. Press SELECT to reopen it any time.
 
 ### Option 1: Sign in with ChatGPT (no API key)
 
@@ -73,7 +97,11 @@ Create `sdmc:/3ds/openui3ds/config.json` (or `openui3ds_config.json` on desktop,
 }
 ```
 
-Any OpenAI-compatible endpoint works (OpenAI, OpenRouter, Gemini's OpenAI endpoint, or `http://<lan-ip>:11434/v1/chat/completions` for Ollama).
+Any OpenAI-compatible endpoint works (OpenAI, OpenRouter, Groq, Gemini's OpenAI endpoint, or `http://<lan-ip>:11434/v1/chat/completions` for Ollama). Keys starting with `sk-or-` or `gsk_` entered in the wizard switch the endpoint to OpenRouter or Groq automatically.
+
+### Voice (optional)
+
+Create a free key at [console.groq.com/keys](https://console.groq.com/keys) (the wizard shows a QR code for it) and enter it in setup step 3, or add `"sttApiKey": "gsk_..."` to the config file. On desktop the simulator uses your default microphone through SDL2.
 
 ## Controls
 
@@ -88,7 +116,7 @@ Any OpenAI-compatible endpoint works (OpenAI, OpenRouter, Gemini's OpenAI endpoi
 | L / R | Q / W | Switch built-in demos |
 | X | A | Replay progressive stream |
 | Y | S | Toggle Control Deck / Stream & `$state` Inspector |
-| SELECT | Tab | Apply incremental edit patch (Demo 1) or edit endpoint URL |
+| SELECT | Tab | Apply incremental edit patch (Demo 1) or open setup |
 | 3D Slider | `[` / `]` | Adjust stereoscopic 3D depth |
 | START | Esc | Exit |
 
@@ -118,7 +146,7 @@ while (true) {
 }
 ```
 
-Supported components (29): `DualScreen`, `Stack`, `Card`, `CardHeader`, `Header`, `Separator`, `Tabs`, `TabItem`, `Text`, `TextContent`, `Tag`, `TagBlock`, `Callout`, `Metric`, `ProgressBar`, `CodeBlock`, `ListBlock`, `ListItem`, `Row`, `Series`, `BarChart`, `LineChart`, `PieChart`, `Slice`, `Table`, `Col`, `Button`, `Buttons`, `Form`, `FormControl`, `Input`, `Select`, `SelectItem`, `Slider`, `Switch`.
+Supported components (64): `Stack`, `Row`, `Card`, `CardHeader`, `InlineHeader`, `Header`, `Separator`, `Tabs`, `TabItem`, `Accordion`, `AccordionItem`, `Steps`, `StepsItem`, `Carousel`, `Modal`, `DualScreen`, `Text`, `TextContent`, `MarkDownRenderer`, `Label`, `Callout`, `TextCallout`, `CodeBlock`, `Image`, `ImageBlock`, `ImageGallery`, `Tag`, `TagBlock`, `ListBlock`, `ListItem`, `EntityList`, `Stat`, `Metric`, `ProgressBar`, `Table`, `Col`, `Chart`, `BarChart`, `HorizontalBarChart`, `LineChart`, `AreaChart`, `RadarChart`, `Series`, `PieChart`, `RadialChart`, `SingleStackedBarChart`, `Slice`, `Form`, `FormControl`, `Input`, `TextArea`, `DatePicker`, `Select`, `SelectItem`, `Slider`, `Switch`, `SwitchGroup`, `SwitchItem`, `CheckBoxGroup`, `CheckBoxItem`, `RadioGroup`, `RadioItem`, `Button`, `Buttons`.
 
 ## Notes & Quirks
 

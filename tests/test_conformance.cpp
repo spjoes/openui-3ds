@@ -4,6 +4,7 @@
 #include "openui/runtime.hpp"
 #include "openui/schema.hpp"
 #include "openui/value.hpp"
+#include "openui3ds/normalize.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -211,8 +212,130 @@ static void runUnitTests() {
     std::cout << "[Unit Tests] All core unit tests PASSED!\n";
 }
 
+// Parse a program with the 3DS library, require zero diagnostics, and return the normalized root.
+static Value parseNormalized(const std::string& src) {
+    LibrarySpec lib = createStandard3DSLibrary();
+    Session sess(lib);
+    sess.setProgram(src);
+    if (!sess.lastEval().errors.empty()) {
+        for (const auto& e : sess.lastEval().errors) {
+            std::cerr << "  unexpected diagnostic [" << e.code << "] " << e.statementId << ": " << e.message << "\n";
+        }
+        assert(false && "program produced diagnostics");
+    }
+    return openui3ds::normalizeTree(sess.rootTree());
+}
+
+static const Value& child(const Value& node, const char* prop, size_t i) {
+    const Value* arr = node.getProp(prop);
+    assert(arr && arr->isArray() && arr->arrVal && i < arr->arrVal->size());
+    return (*arr->arrVal)[i];
+}
+
+static std::string typeOf(const Value& v) { return v.isComponent() ? v.compVal->type : "<not a component>"; }
+
+static void runNormalizeTests() {
+    std::cout << "[Unit Tests] Official OpenUI signatures -> 3DS renderer shapes...\n";
+
+    // Sample from burnthechat.com
+    Value root = parseNormalized(
+        "root = Card([h, s, b])\n"
+        "h = CardHeader(\"All green\")\n"
+        "s = Stat(\"Tests\", \"188\")\n"
+        "b = Button(\"Ship it\")\n");
+    assert(typeOf(root) == "Card");
+    assert(typeOf(child(root, "children", 0)) == "CardHeader");
+    assert(typeOf(child(root, "children", 1)) == "Metric");
+    assert(child(root, "children", 1).getPropString("value") == "188");
+    assert(typeOf(child(root, "children", 2)) == "Button");
+
+    // openuiLibrary charts, code, tags, tables, forms
+    root = parseNormalized(
+        "root = Stack([pie, hbar, code, oldCode, tag, tbl, form])\n"
+        "pie = PieChart([\"A\", \"B\", \"C\"], [1, 2, 3], \"donut\")\n"
+        "hbar = HorizontalBarChart([\"x\", \"y\"], [Series(\"s\", [1, 2])], \"stacked\")\n"
+        "code = CodeBlock(\"python\", \"print(1)\")\n"
+        "oldCode = CodeBlock(\"root = Stack([a])\", \"openui\")\n"
+        "tag = Tag(\"Hot\", null, \"sm\", \"danger\")\n"
+        "tbl = Table([\"Name\", \"Year\"], [[\"Go\", 2009], [\"Rust\", 2010]])\n"
+        "form = Form(\"f\", Buttons([Button(\"Send\")]), [FormControl(\"Name\", Input(\"name\")), FormControl(\"Bio\", TextArea(\"bio\", \"...\", 3))])\n");
+    const Value& pie = child(root, "children", 0);
+    assert(typeOf(pie) == "PieChart" && pie.getProp("slices")->arrVal->size() == 3);
+    assert(child(pie, "slices", 2).getPropNumber("value") == 3.0);
+    const Value& hbar = child(root, "children", 1);
+    assert(hbar.getPropBool("horizontal") && hbar.getPropBool("stacked"));
+    assert(child(hbar, "series", 0).getPropString("name") == "s");
+    assert(child(root, "children", 2).getPropString("code") == "print(1)");
+    assert(child(root, "children", 3).getPropString("code") == "root = Stack([a])");
+    assert(child(root, "children", 4).getPropString("color") == "red");
+    const Value& tbl = child(root, "children", 5);
+    assert(child(tbl, "columns", 1).getPropString("label") == "Year");
+    assert(child(child(tbl, "columns", 0), "data", 1).toDisplayString() == "Rust");
+    const Value& form = child(root, "children", 6);
+    assert(form.getProp("children")->arrVal->size() == 2);
+    assert(typeOf(*form.getProp("buttons")) == "Buttons");
+    assert(typeOf(*child(form, "children", 1).getProp("input")) == "Input");
+
+    // Inputs: Slider, RadioGroup, CheckBoxGroup, Steps, Accordion
+    root = parseNormalized(
+        "root = Stack([sl, rg, cb, st, acc])\n"
+        "sl = Slider(\"vol\", \"continuous\", 0, 100, 5, [60], \"Volume\")\n"
+        "rg = RadioGroup(\"t\", [RadioItem(\"Dark\", \"d\", \"dark\"), RadioItem(\"Light\", \"l\", \"light\")], \"dark\")\n"
+        "cb = CheckBoxGroup(\"n\", [CheckBoxItem(\"A\", \"first\", \"a\", true)])\n"
+        "st = Steps([StepsItem(\"One\", \"Do it\")])\n"
+        "acc = Accordion([AccordionItem(\"x\", \"Section\", [TextContent(\"Body\")])])\n");
+    const Value& sl = child(root, "children", 0);
+    assert(sl.getPropNumber("max") == 100.0 && sl.getPropNumber("defaultValue") == 60.0);
+    assert(sl.getPropString("label") == "Volume");
+    assert(typeOf(child(root, "children", 1)) == "RadioGroup");
+    const Value& cbItem = child(child(root, "children", 2), "children", 0);
+    assert(typeOf(cbItem) == "Switch" && cbItem.getPropString("style") == "checkbox" && cbItem.getPropBool("defaultValue"));
+    assert(child(root, "children", 3).getPropBool("numbered"));
+    assert(typeOf(child(root, "children", 4)) == "Tabs");
+    assert(child(child(root, "children", 4), "items", 0).getPropString("label") == "Section");
+
+    // Framework-example components: Row(children), Card(title, children), Chart(type, ...)
+    root = parseNormalized(
+        "root = Stack([r, c])\n"
+        "r = Row([Stat(\"A\", \"1\"), Stat(\"B\", \"2\")])\n"
+        "c = Card(\"Weekly\", [Chart(\"bar\", [\"W1\", \"W2\"], [{name: \"Rev\", values: [1, 2]}])])\n");
+    assert(typeOf(child(root, "children", 0)) == "Stack");
+    const Value& card = child(root, "children", 1);
+    assert(card.getPropString("title") == "Weekly");
+    assert(typeOf(child(card, "children", 0)) == "BarChart");
+
+    // Older 3DS argument orders still render
+    root = parseNormalized(
+        "root = Stack([c, l, p])\n"
+        "c = Card([Text(\"hi\")], \"Profile\", \"accent\")\n"
+        "l = ListBlock([ListItem(\"Row\", \"sub\", Tag(\"new\", \"green\"), @ToAssistant(\"go\"))], \"Tickets\")\n"
+        "p = PieChart([Slice(\"x\", 1), Slice(\"y\", 2)], \"Share\")\n");
+    const Value& oldCard = child(root, "children", 0);
+    assert(oldCard.getPropString("title") == "Profile" && oldCard.getPropString("variant") == "accent");
+    const Value& lb = child(root, "children", 1);
+    assert(lb.getPropString("title") == "Tickets");
+    const Value& li = child(lb, "items", 0);
+    assert(li.getProp("action") && li.getProp("action")->isAction());
+    assert(typeOf(*li.getProp("trailing")) == "Tag");
+    assert(child(root, "children", 2).getPropString("title") == "Share");
+
+    // Every bundled example program parses without diagnostics
+    for (const char* dir : {"examples", "../examples"}) {
+        if (!fs::exists(dir)) continue;
+        for (const auto& entry : fs::directory_iterator(dir)) {
+            if (entry.path().extension() != ".oui") continue;
+            Value r = parseNormalized(readFile(entry.path()));
+            assert(r.isComponent());
+        }
+        break;
+    }
+
+    std::cout << "[Unit Tests] Normalization tests PASSED!\n";
+}
+
 int main(int argc, char** argv) {
     runUnitTests();
+    runNormalizeTests();
 
     if (argc < 2) {
         std::cout << "Pass path to spec/fixtures/1.0 to run official conformance suite.\n";

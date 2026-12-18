@@ -333,21 +333,23 @@ std::string LibrarySpec::generateSystemPrompt() const {
     std::ostringstream os;
     os << "You generate native Nintendo 3DS user interfaces using OpenUI Lang 1.0.\n"
        << "CRITICAL RULES:\n"
-       << "1. Output ONLY valid OpenUI Lang statements, one per line (`name = Expression`). No prose or explanation.\n"
-       << "2. Arguments are STRICTLY POSITIONAL in the exact order shown in each signature. NEVER use named arguments (e.g. NEVER write `top: [...]` or `title=\"...\"`). Use `null` to skip an optional middle argument.\n"
+       << "1. Output ONLY valid OpenUI Lang statements, one per line (`name = Expression`). No prose, no markdown fences.\n"
+       << "2. Arguments are STRICTLY POSITIONAL in the exact order shown in each signature. NEVER use named arguments (never `title: \"...\"` or `title=\"...\"`). Use `null` to skip an optional middle argument.\n"
        << "3. Write `root = " << (rootComponent.empty() ? "Stack" : rootComponent)
-       << "(...)` on the VERY FIRST LINE so the UI streams immediately. Forward references (hoisting) are supported.\n"
-       << "4. The 3DS automatically routes visual components (Header, Metric, BarChart, LineChart, PieChart, Table, Text, Tag, Callout, ProgressBar) to the 400x240 Stereoscopic 3D Top Screen, and interactive controls (Slider, Switch, Select, Input, Button, Buttons, Form, Tabs) to the 320x240 Bottom Touchscreen.\n"
-       << "5. Prioritize rich interactive UI on the Bottom Touchscreen: use `$state` controls (Tabs, Select, Slider, Switch) and follow-up `Button(..., @ToAssistant(...))` actions so users can explore, filter, and ask follow-ups natively.\n"
-       << "6. NEVER embed raw URLs or markdown links like `[site](https://...)` inside `Text(...)`. Reserve `@OpenUrl(\"https://...\")` strictly for optional external website links when relevant—never replace follow-up `@ToAssistant` buttons with `@OpenUrl`.\n\n"
-       << "WORKING EXAMPLE:\n"
-       << "root = Stack([hdr, kpis, chart, ctrl])\n"
-       << "hdr = Header(\"Sales Overview\", \"Live 3DS Dashboard\")\n"
+       << "(...)` on the VERY FIRST LINE, then children, then data, so the UI streams in top-down. Forward references are fine.\n"
+       << "4. The 3DS has two screens. Display components (headers, text, Stat/Metric, charts, tables, lists, callouts, tags) go to the 400x240 top screen, which shows stereoscopic 3D. Controls (Button, Buttons, Form, Input, Select, Slider, Switch, RadioGroup, CheckBoxGroup, the Tabs strip) go to the 320x240 bottom touchscreen. Use DualScreen(top, bottom) only to place things explicitly.\n"
+       << "5. Give the bottom screen something to do: `$state` controls (Tabs, Select, Slider, Switch) and 2-3 follow-up `Button(\"...\", @ToAssistant(\"...\"))` actions.\n"
+       << "6. Screens are small: keep text short, prefer Stat tiles, charts and lists over paragraphs. Use Stack(..., \"row\") for 2-3 Stat tiles side by side.\n"
+       << "7. NEVER put raw URLs or markdown links in text. Use `@OpenUrl(\"https://...\")` on a Button only for an optional external link; never replace follow-up @ToAssistant buttons with links.\n\n"
+       << "EXAMPLE:\n"
+       << "root = Stack([hdr, kpis, chartCard, ctrl, followUps])\n"
+       << "hdr = Header(\"Sales Overview\", \"Live 3DS dashboard\")\n"
        << "$scale = 100\n"
        << "vals = @Round(@Each([12, 19, 15, 28], \"v\", v * $scale / 100), 1)\n"
-       << "kpis = Stack([Metric(\"Total\", @Sum(vals)), Metric(\"Peak\", @Max(vals))], \"row\")\n"
-       << "chart = BarChart([\"Q1\", \"Q2\", \"Q3\", \"Q4\"], [Series(\"Units\", vals)], \"Quarterly Units\")\n"
-       << "ctrl = Card([Slider(\"Scale %\", 50, 200, 10, $scale), Buttons([Button(\"Reset\", @Reset($scale), \"secondary\"), Button(\"Drill Down\", @ToAssistant(\"Show monthly breakdown\"), \"primary\")])], \"Controls\")\n\n"
+       << "kpis = Stack([Stat(\"Total\", \"\" + @Sum(vals), \"+12%\", \"up\"), Stat(\"Peak\", \"\" + @Max(vals))], \"row\")\n"
+       << "chartCard = Card([CardHeader(\"Quarterly units\"), BarChart([\"Q1\", \"Q2\", \"Q3\", \"Q4\"], [Series(\"Units\", vals)])])\n"
+       << "ctrl = Slider(\"scale\", \"continuous\", 50, 200, 10, [100], \"Scale %\", null, $scale)\n"
+       << "followUps = Buttons([Button(\"Monthly breakdown\", @ToAssistant(\"Show the monthly breakdown\"), \"primary\"), Button(\"Reset\", @Reset($scale), \"secondary\")])\n\n"
        << "Available Components (positional argument order):\n";
 
     for (const auto& name : componentOrder) {
@@ -375,214 +377,162 @@ static PropSchema mkProp(std::string name, PropType type, bool req = false,
     return p;
 }
 
+// Shorthands. Props the renderer's normalizer disambiguates (older 3DS argument orders,
+// strings-or-components) are typed Any so the evaluator does not drop them.
+static PropSchema req(std::string n, PropType t = PropType::Any) { return mkProp(std::move(n), t, true); }
+static PropSchema opt(std::string n, PropType t = PropType::Any) { return mkProp(std::move(n), t, false); }
+static PropSchema bind(std::string n) { return mkProp(std::move(n), PropType::Any, false, true); }
+static PropSchema str(std::string n, bool required = false) { return mkProp(std::move(n), PropType::String, required); }
+static PropSchema act(std::string n) { return mkProp(std::move(n), PropType::Action, false); }
+
 LibrarySpec createStandard3DSLibrary() {
     LibrarySpec lib;
     lib.id = "openui3ds";
-    lib.version = "1.0.0";
+    lib.version = "1.1.0";
     lib.rootComponent = "Stack";
 
-    // Layout & Structure
-    lib.addComponent({"DualScreen", "Explicitly splits children across the 3DS Top (3D) and Bottom (Touch) screens",
-        "DualScreen(top: Component[], bottom: Component[])",
+    auto add = [&lib](const char* name, const char* signature, const char* description,
+                      std::vector<PropSchema> props) {
+        lib.addComponent({name, description, signature, std::move(props)});
+    };
+
+    // ---- Layout (openuiLibrary signatures) ----
+    add("Stack", "Stack(children: Component[], direction?: \"column\" | \"row\", gap?: \"none\" | \"xs\" | \"s\" | \"m\" | \"l\" | \"xl\" | \"2xl\", align?: string, justify?: string, wrap?: boolean)",
+        "Vertical or horizontal layout. Use as the root.",
+        {req("children", PropType::Array), opt("direction"), opt("gap"), opt("align"), opt("justify"), opt("wrap")});
+    add("Card", "Card(children: Component[], variant?: \"card\" | \"sunk\" | \"clear\", direction?: \"column\" | \"row\", gap?: string, align?: string, justify?: string, wrap?: boolean)",
+        "Panel that groups related content. Put a CardHeader first for a title.",
+        {req("children"), opt("variant"), opt("direction"), opt("gap"), opt("align"), opt("justify"), opt("wrap")});
+    add("CardHeader", "CardHeader(title?: string, subtitle?: string)", "Title and subtitle",
+        {opt("title"), opt("subtitle")});
+    add("Tabs", "Tabs(items: TabItem[], activeTab?: $binding<string>)", "Tabbed views; the tab strip sits on the touchscreen",
+        {req("items", PropType::Array), bind("activeTab")});
+    add("TabItem", "TabItem(value: string, trigger: string, content: Component[])", "One tab: id, label, content",
+        {req("value"), opt("trigger"), req("content", PropType::Array)});
+    add("Accordion", "Accordion(items: AccordionItem[])", "Collapsible sections (shown as tabs on 3DS)",
+        {req("items", PropType::Array)});
+    add("AccordionItem", "AccordionItem(value: string, trigger: string, content: Component[])", "One section",
+        {req("value"), opt("trigger"), req("content", PropType::Array)});
+    add("Steps", "Steps(items: StepsItem[])", "Numbered step-by-step guide", {req("items", PropType::Array)});
+    add("StepsItem", "StepsItem(title: string, details: string)", "One step", {req("title"), opt("details")});
+    add("Carousel", "Carousel(children: Stack[], variant?: \"card\" | \"sunk\")", "Slides (stacked vertically on 3DS)",
+        {req("children", PropType::Array), opt("variant")});
+    add("Separator", "Separator(orientation?: \"horizontal\" | \"vertical\", decorative?: boolean)", "Divider line",
+        {opt("orientation"), opt("decorative")});
+    add("Modal", "Modal(title: string, open: $binding<boolean>, children: Component[], size?: string)",
+        "Panel shown while open is true", {str("title", true), bind("open"), req("children", PropType::Array), opt("size")});
+
+    // ---- Content ----
+    add("TextContent", "TextContent(text: string, size?: \"small\" | \"default\" | \"large\" | \"small-heavy\" | \"large-heavy\")",
+        "Text block; light markdown", {req("text"), opt("size")});
+    add("MarkDownRenderer", "MarkDownRenderer(textMarkdown: string, variant?: \"clear\" | \"card\" | \"sunk\")",
+        "Markdown text", {req("textMarkdown"), opt("variant")});
+    add("Callout", "Callout(variant: \"info\" | \"warning\" | \"error\" | \"success\" | \"neutral\", title: string, description?: string, visible?: $binding<boolean>)",
+        "Highlighted message", {req("variant"), req("title"), opt("description"), bind("visible")});
+    add("TextCallout", "TextCallout(variant?: \"neutral\" | \"info\" | \"warning\" | \"success\" | \"danger\", title?: string, description?: string)",
+        "Text callout", {opt("variant"), opt("title"), opt("description")});
+    add("Image", "Image(alt: string, src?: string)", "Image (shown as a labelled placeholder on 3DS)",
+        {req("alt"), opt("src")});
+    add("ImageBlock", "ImageBlock(src: string, alt?: string)", "Image block", {req("src"), opt("alt")});
+    add("ImageGallery", "ImageGallery(images: {src: string, alt?: string}[])", "Image grid", {req("images")});
+    add("CodeBlock", "CodeBlock(language: string, codeString: string)", "Code snippet", {req("language"), opt("codeString")});
+    add("InlineHeader", "InlineHeader(heading: string, description?: string)", "Compact heading", {req("heading"), opt("description")});
+    add("Label", "Label(text: string)", "Small label", {req("text")});
+
+    // ---- Tables & data display ----
+    add("Table", "Table(columns: Col[], rows?: (string | number)[][], caption?: string)",
+        "Data table. Either Col(label, data[]) columns, or column names plus rows.",
+        {req("columns", PropType::Array), opt("rows"), opt("caption")});
+    add("Col", "Col(label: string, data?: any[], type?: \"string\" | \"number\" | \"action\")", "Table column",
+        {req("label"), opt("data"), opt("type")});
+    add("TagBlock", "TagBlock(tags: string[], size?: \"sm\" | \"md\" | \"lg\")", "Row of tags", {req("tags", PropType::Array), opt("size")});
+    add("Tag", "Tag(text: string, icon?: string, size?: \"sm\" | \"md\" | \"lg\", variant?: \"neutral\" | \"info\" | \"success\" | \"warning\" | \"danger\")",
+        "Pill badge", {req("text"), opt("icon"), opt("size"), opt("variant")});
+    add("ListBlock", "ListBlock(items: ListItem[], variant?: \"number\" | \"image\", size?: \"default\" | \"small\")",
+        "List of rows", {req("items", PropType::Array), opt("variant"), opt("size")});
+    add("ListItem", "ListItem(title: string, subtitle?: string, image?: {src: string, alt: string}, actionLabel?: string, action?: ActionExpression)",
+        "List row; tappable when it has an action", {req("title"), opt("subtitle"), opt("image"), opt("actionLabel"), opt("action")});
+    add("EntityList", "EntityList(rows: {left: string, right: string}[], size?: \"small\" | \"default\", header?: {left, right}, footer?: {left, right})",
+        "Two-column name / value list", {req("rows", PropType::Array), opt("size"), opt("header"), opt("footer")});
+    add("Stat", "Stat(label: string, value: string, change?: string, trend?: \"up\" | \"down\" | \"neutral\")",
+        "KPI tile that pops out in 3D", {req("label"), req("value"), opt("change"), opt("trend")});
+
+    // ---- Charts ----
+    const char* barSig = "(labels: string[], series: Series[], variant?: \"grouped\" | \"stacked\", xLabel?: string, yLabel?: string, height?: number)";
+    const char* lineSig = "(labels: string[], series: Series[], variant?: \"linear\" | \"natural\" | \"step\", xLabel?: string, yLabel?: string, height?: number)";
+    auto chart2D = [&](const char* name, const char* sig, const char* desc) {
+        add(name, (std::string(name) + sig).c_str(), desc,
+            {req("labels", PropType::Array), req("series", PropType::Array), opt("variant"), opt("xLabel"), opt("yLabel"), opt("height")});
+    };
+    chart2D("BarChart", barSig, "Vertical bars comparing categories (3D depth bars)");
+    chart2D("LineChart", lineSig, "Trend over categories");
+    chart2D("AreaChart", lineSig, "Filled trend");
+    chart2D("HorizontalBarChart", barSig, "Horizontal bars; good for long labels and rankings");
+    add("RadarChart", "RadarChart(labels: string[], series: Series[])", "Compare variables (bars on 3DS)",
+        {req("labels", PropType::Array), req("series", PropType::Array)});
+    add("Series", "Series(category: string, values: number[])", "One data series", {req("category"), req("values", PropType::Array)});
+    add("PieChart", "PieChart(labels: string[], values: number[], variant?: \"pie\" | \"donut\")", "Part-to-whole",
+        {req("labels", PropType::Array), opt("values"), opt("variant"), opt("appearance")});
+    add("RadialChart", "RadialChart(labels: string[], values: number[])", "Proportions",
+        {req("labels", PropType::Array), opt("values")});
+    add("SingleStackedBarChart", "SingleStackedBarChart(labels: string[], values: number[])", "One stacked bar",
+        {req("labels", PropType::Array), opt("values")});
+    add("Slice", "Slice(category: string, value: number)", "One slice", {req("category"), req("value")});
+
+    // ---- Forms ----
+    add("Form", "Form(name: string, buttons: Buttons, fields: FormControl[])", "Form with validation and submit buttons",
+        {str("name", true), opt("buttons"), opt("fields")});
+    add("FormControl", "FormControl(label: string, input: Input | TextArea | Select | DatePicker | Slider | CheckBoxGroup | RadioGroup, hint?: string)",
+        "Labelled field", {req("label"), mkProp("input", PropType::Component, true), opt("hint")});
+    add("Input", "Input(name: string, placeholder?: string, type?: \"text\" | \"email\" | \"password\" | \"number\" | \"url\", rules?: {required?, email?, minLength?, ...}, value?: $binding<string>)",
+        "Text field; opens the 3DS software keyboard", {str("name", true), opt("placeholder"), opt("type"), opt("rules"), bind("value")});
+    add("TextArea", "TextArea(name: string, placeholder?: string, rows?: number, rules?: {}, value?: $binding<string>)",
+        "Multi-line text field", {str("name", true), opt("placeholder"), opt("rows"), opt("rules"), bind("value")});
+    add("Select", "Select(name: string, items: SelectItem[], placeholder?: string, rules?: {}, value?: $binding<string>)",
+        "Option picker", {str("name", true), req("items", PropType::Array), opt("placeholder"), opt("rules"), bind("value"), opt("size")});
+    add("SelectItem", "SelectItem(value: string, label: string)", "Option", {req("value"), req("label")});
+    add("DatePicker", "DatePicker(name: string, mode?: \"single\" | \"range\", rules?: {}, value?: $binding<string>)",
+        "Date entry (YYYY-MM-DD)", {str("name", true), opt("mode"), opt("rules"), bind("value")});
+    add("Slider", "Slider(name: string, variant: \"continuous\" | \"discrete\", min: number, max: number, step?: number, defaultValue?: number[], label?: string, rules?: {}, value?: $binding<number>)",
+        "Numeric slider (touch or D-pad)", {str("name", true), opt("variant"), opt("min"), opt("max"), opt("step"), opt("defaultValue"), opt("label"), opt("rules"), bind("value")});
+    add("CheckBoxGroup", "CheckBoxGroup(name: string, items: CheckBoxItem[], rules?: {}, value?: $binding)", "Checkboxes",
+        {str("name", true), req("items", PropType::Array), opt("rules"), bind("value")});
+    add("CheckBoxItem", "CheckBoxItem(label: string, description: string, name: string, defaultChecked?: boolean)", "One checkbox",
+        {req("label"), opt("description"), opt("name"), opt("defaultChecked")});
+    add("RadioGroup", "RadioGroup(name: string, items: RadioItem[], defaultValue?: string, rules?: {}, value?: $binding<string>)",
+        "Pick one option", {str("name", true), req("items", PropType::Array), opt("defaultValue"), opt("rules"), bind("value")});
+    add("RadioItem", "RadioItem(label: string, description: string, value: string)", "One option",
+        {req("label"), opt("description"), req("value")});
+    add("SwitchGroup", "SwitchGroup(name: string, items: SwitchItem[], variant?: \"clear\" | \"card\" | \"sunk\", value?: $binding)", "Toggles",
+        {str("name", true), req("items", PropType::Array), opt("variant"), bind("value")});
+    add("SwitchItem", "SwitchItem(label?: string, description?: string, name?: string, defaultChecked?: boolean)", "One toggle",
+        {opt("label"), opt("description"), opt("name"), opt("defaultChecked")});
+
+    // ---- Buttons ----
+    add("Button", "Button(label: string, action?: ActionExpression, variant?: \"primary\" | \"secondary\" | \"tertiary\", type?: \"normal\" | \"destructive\", size?: string)",
+        "Button. Without an action it sends its label to the assistant.",
+        {req("label"), act("action"), opt("variant"), opt("type"), opt("size")});
+    add("Buttons", "Buttons(buttons: Button[], direction?: \"row\" | \"column\")", "Button group",
+        {req("buttons", PropType::Array), opt("direction")});
+
+    // ---- 3DS additions ----
+    add("DualScreen", "DualScreen(top: Component[], bottom: Component[])",
+        "3DS only: put components on the top (3D) and bottom (touch) screens explicitly",
         {mkProp("top", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("bottom", PropType::Array, true, false, {}, PropType::Component, true)}});
-
-    lib.addComponent({"Stack", "Lays out children vertically or horizontally",
-        "Stack(children: Component[], direction?: \"column\" | \"row\", gap?: number)",
-        {mkProp("children", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("direction", PropType::String, false, false, {"column", "row"}),
-         mkProp("gap", PropType::Number, false)}});
-
-    lib.addComponent({"Card", "A styled container card with optional title and 3D depth elevation",
-        "Card(children: Component[], title?: string, variant?: \"default\" | \"elevated\" | \"accent\")",
-        {mkProp("children", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("title", PropType::String, false),
-         mkProp("variant", PropType::String, false, false, {"default", "elevated", "accent"})}});
-
-    lib.addComponent({"CardHeader", "Title and optional subtitle header inside a Card",
-        "CardHeader(title: string, subtitle?: string)",
-        {mkProp("title", PropType::String, true),
-         mkProp("subtitle", PropType::String, false)}});
-
-    lib.addComponent({"Header", "Prominent section or page header",
-        "Header(title: string, subtitle?: string)",
-        {mkProp("title", PropType::String, true),
-         mkProp("subtitle", PropType::String, false)}});
-
-    lib.addComponent({"Separator", "Horizontal divider line",
-        "Separator(label?: string)",
-        {mkProp("label", PropType::String, false)}});
-
-    lib.addComponent({"Tabs", "Tabbed view container",
-        "Tabs(items: TabItem[], activeTab?: $binding<string>)",
-        {mkProp("items", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("activeTab", PropType::String, false, true)}});
-
-    lib.addComponent({"TabItem", "Single tab with value, label, and content",
-        "TabItem(value: string, label: string, content: Component[])",
-        {mkProp("value", PropType::String, true),
-         mkProp("label", PropType::String, true),
-         mkProp("content", PropType::Array, true, false, {}, PropType::Component, true)}});
-
-    // Typography & Display
-    lib.addComponent({"Text", "Text block with optional size/style variant",
-        "Text(text: string, variant?: \"body\" | \"heading\" | \"caption\" | \"bold\" | \"muted\")",
-        {mkProp("text", PropType::String, true),
-         mkProp("variant", PropType::String, false, false, {"body", "heading", "caption", "bold", "muted"})}});
-
-    lib.addComponent({"TextContent", "Standard OpenUI text content block",
-        "TextContent(text: string, size?: \"small\" | \"default\" | \"large\" | \"large-heavy\" | \"small-heavy\")",
-        {mkProp("text", PropType::String, true),
-         mkProp("size", PropType::String, false, false, {"small", "default", "large", "large-heavy", "small-heavy"})}});
-
-    lib.addComponent({"Tag", "Colored pill badge",
-        "Tag(text: string, color?: \"gray\" | \"blue\" | \"green\" | \"red\" | \"amber\" | \"purple\")",
-        {mkProp("text", PropType::String, true),
-         mkProp("color", PropType::String, false, false, {"gray", "blue", "green", "red", "amber", "purple"})}});
-
-    lib.addComponent({"TagBlock", "Horizontal group of tags",
-        "TagBlock(tags: Tag[])",
-        {mkProp("tags", PropType::Array, true, false, {}, PropType::Component, true)}});
-
-    lib.addComponent({"Callout", "Highlighted info/warning/success/error banner",
-        "Callout(variant: \"info\" | \"warning\" | \"success\" | \"error\", title: string, description?: string)",
-        {mkProp("variant", PropType::String, true, false, {"info", "warning", "success", "error"}),
-         mkProp("title", PropType::String, true),
-         mkProp("description", PropType::String, false)}});
-
-    lib.addComponent({"Metric", "KPI metric tile with stereoscopic 3D pop-out on 3DS top screen",
-        "Metric(label: string, value: any, delta?: string, trend?: \"up\" | \"down\" | \"neutral\")",
-        {mkProp("label", PropType::String, true),
-         mkProp("value", PropType::Any, true),
-         mkProp("delta", PropType::String, false),
-         mkProp("trend", PropType::String, false, false, {"up", "down", "neutral"})}});
-
-    lib.addComponent({"ProgressBar", "Horizontal progress indicator (0-100)",
-        "ProgressBar(label: string, value: number, max?: number, color?: string)",
-        {mkProp("label", PropType::String, true),
-         mkProp("value", PropType::Number, true),
-         mkProp("max", PropType::Number, false),
-         mkProp("color", PropType::String, false)}});
-
-    lib.addComponent({"CodeBlock", "Monospace code snippet block",
-        "CodeBlock(code: string, language?: string)",
-        {mkProp("code", PropType::String, true),
-         mkProp("language", PropType::String, false)}});
-
-    lib.addComponent({"ListBlock", "Structured list of ListItem rows",
-        "ListBlock(items: ListItem[], title?: string)",
-        {mkProp("items", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("title", PropType::String, false)}});
-
-    lib.addComponent({"ListItem", "Row item with title, optional subtitle, trailing badge/text, and click action",
-        "ListItem(title: string, subtitle?: string, trailing?: any, action?: ActionExpression)",
-        {mkProp("title", PropType::String, true),
-         mkProp("subtitle", PropType::String, false),
-         mkProp("trailing", PropType::Any, false),
-         mkProp("action", PropType::Action, false)}});
-
-    lib.addComponent({"Row", "Compact horizontal row for @Each lists",
-        "Row(title: string, badge?: any, action?: any)",
-        {mkProp("title", PropType::String, true),
-         mkProp("badge", PropType::Any, false),
-         mkProp("action", PropType::Any, false)}});
-
-    // Data Visualization (Stereoscopic 3D enhanced on 3DS Top Screen)
-    lib.addComponent({"Series", "Data series for BarChart / LineChart",
-        "Series(name: string, values: number[], color?: string)",
-        {mkProp("name", PropType::String, true),
-         mkProp("values", PropType::Array, true, false, {}, PropType::Number),
-         mkProp("color", PropType::String, false)}});
-
-    lib.addComponent({"BarChart", "Stereoscopic 3D-capable bar chart",
-        "BarChart(labels: string[], series: Series[], title?: string)",
-        {mkProp("labels", PropType::Array, true),
-         mkProp("series", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("title", PropType::String, false)}});
-
-    lib.addComponent({"LineChart", "Stereoscopic 3D-capable line chart",
-        "LineChart(labels: string[], series: Series[], title?: string)",
-        {mkProp("labels", PropType::Array, true),
-         mkProp("series", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("title", PropType::String, false)}});
-
-    lib.addComponent({"PieChart", "Stereoscopic 3D-capable pie/donut chart",
-        "PieChart(slices: Slice[], title?: string)",
-        {mkProp("slices", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("title", PropType::String, false)}});
-
-    lib.addComponent({"Slice", "Single slice for PieChart",
-        "Slice(label: string, value: number, color?: string)",
-        {mkProp("label", PropType::String, true),
-         mkProp("value", PropType::Number, true),
-         mkProp("color", PropType::String, false)}});
-
-    lib.addComponent({"Table", "Columnar data table",
-        "Table(columns: Col[])",
-        {mkProp("columns", PropType::Array, true, false, {}, PropType::Component, true)}});
-
-    lib.addComponent({"Col", "Table column with header label and cell values",
-        "Col(label: string, data?: any[])",
-        {mkProp("label", PropType::String, true),
-         mkProp("data", PropType::Array, false)}});
-
-    // Interactive Controls & Forms (Touchscreen + D-Pad + Native 3DS swkbd)
-    lib.addComponent({"Button", "Interactive button triggering OpenUI actions",
-        "Button(label: string, action?: ActionExpression, variant?: \"primary\" | \"secondary\" | \"danger\")",
-        {mkProp("label", PropType::String, true),
-         mkProp("action", PropType::Action, false),
-         mkProp("variant", PropType::String, false, false, {"primary", "secondary", "danger"})}});
-
-    lib.addComponent({"Buttons", "Horizontal action button group",
-        "Buttons(buttons: Button[])",
-        {mkProp("buttons", PropType::Array, true, false, {}, PropType::Component, true)}});
-
-    lib.addComponent({"Form", "Form container scoping inputs and validation",
-        "Form(name: string, children: Component[], buttons?: Component)",
-        {mkProp("name", PropType::String, true),
-         mkProp("children", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("buttons", PropType::Any, false)}});
-
-    lib.addComponent({"FormControl", "Labeled wrapper around an input control",
-        "FormControl(label: string, input: Component, hint?: string)",
-        {mkProp("label", PropType::String, true),
-         mkProp("input", PropType::Component, true),
-         mkProp("hint", PropType::String, false)}});
-
-    lib.addComponent({"Input", "Text input (opens native 3DS Software Keyboard on tap/A)",
-        "Input(name: string, placeholder?: string, type?: string, rules?: {}, value?: $binding<string>)",
-        {mkProp("name", PropType::String, true),
-         mkProp("placeholder", PropType::String, false),
-         mkProp("type", PropType::String, false),
-         mkProp("rules", PropType::Object, false),
-         mkProp("value", PropType::String, false, true)}});
-
-    lib.addComponent({"Select", "Interactive option picker",
-        "Select(name: string, items: SelectItem[], placeholder?: string, rules?: {}, value?: $binding<string>)",
-        {mkProp("name", PropType::String, true),
-         mkProp("items", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("placeholder", PropType::String, false),
-         mkProp("rules", PropType::Object, false),
-         mkProp("value", PropType::String, false, true)}});
-
-    lib.addComponent({"SelectItem", "Option inside a Select picker",
-        "SelectItem(value: string, label: string)",
-        {mkProp("value", PropType::String, true),
-         mkProp("label", PropType::String, true)}});
-
-    lib.addComponent({"Slider", "Touch/D-pad numeric slider",
-        "Slider(name: string, min: number, max: number, step?: number, value?: $binding<number>)",
-        {mkProp("name", PropType::String, true),
-         mkProp("min", PropType::Number, true),
-         mkProp("max", PropType::Number, true),
-         mkProp("step", PropType::Number, false),
-         mkProp("value", PropType::Number, false, true)}});
-
-    lib.addComponent({"Switch", "Boolean toggle switch",
-        "Switch(name: string, label: string, value?: $binding<boolean>)",
-        {mkProp("name", PropType::String, true),
-         mkProp("label", PropType::String, true),
-         mkProp("value", PropType::Boolean, false, true)}});
+         mkProp("bottom", PropType::Array, true, false, {}, PropType::Component, true)});
+    add("Header", "Header(title: string, subtitle?: string)", "3DS: large page header", {req("title"), opt("subtitle")});
+    add("Text", "Text(text: string, variant?: \"body\" | \"heading\" | \"caption\" | \"bold\" | \"muted\")", "3DS: one line or paragraph of text",
+        {req("text"), opt("variant"), opt("subtext"), opt("subtextVariant"), opt("size")});
+    add("Metric", "Metric(label: string, value: any, delta?: string, trend?: \"up\" | \"down\" | \"neutral\")", "3DS: same as Stat",
+        {req("label"), req("value"), opt("delta"), opt("trend")});
+    add("ProgressBar", "ProgressBar(label: string, value: number, max?: number, color?: \"blue\" | \"green\" | \"amber\" | \"red\" | \"purple\")",
+        "3DS: progress bar", {req("label"), req("value"), opt("max"), opt("color")});
+    add("Switch", "Switch(name: string, label: string, value?: $binding<boolean>)", "3DS: single toggle",
+        {str("name", true), req("label"), bind("value")});
+    add("Row", "Row(children: Component[])", "Horizontal layout (also Row(title, badge?, action?) for compact list rows)",
+        {req("title"), opt("badge"), opt("action")});
+    add("Chart", "Chart(type: \"bar\" | \"line\" | \"area\" | \"pie\", labels: string[], series: {name: string, values: number[]}[], title?: string)",
+        "Chart from plain data", {req("type"), req("labels", PropType::Array), req("series", PropType::Array), opt("title")});
 
     return lib;
 }

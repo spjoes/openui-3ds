@@ -2,6 +2,7 @@
 
 #include "openui/lexer.hpp"
 #include "openui/value.hpp"
+#include "openui3ds/voice.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -9,6 +10,10 @@
 #include <curl/curl.h>
 #include <fstream>
 #include <sstream>
+
+#ifdef __3DS__
+#include <sys/stat.h>
+#endif
 
 namespace openui3ds {
 
@@ -21,6 +26,12 @@ LLMHost::LLMHost() {
     endpoint_ = "https://api.openai.com/v1/chat/completions";
     model_    = "gpt-4o-mini";
     clientId_ = "dynamic_agent_client";
+    sttEndpoint_ = Transcriber::kDefaultEndpoint;
+    sttModel_ = Transcriber::kDefaultModel;
+#ifdef __3DS__
+    mkdir("sdmc:/3ds", 0777);
+    mkdir("sdmc:/3ds/openui3ds", 0777);
+#endif
     loadConfig();
     if (agentHostId_.empty()) {
         agentHostId_ = generateUuidV4();
@@ -65,6 +76,10 @@ bool LLMHost::loadConfig() {
     if (const auto* exp = doc.getField("tokenExpiresAt"); exp && exp->isNumber()) {
         oauthTokens_.expiresAtEpoch = static_cast<uint64_t>(exp->numVal);
     }
+    if (const auto* k = doc.getField("sttApiKey"); k && k->isString()) sttApiKey_ = k->strVal;
+    if (const auto* e = doc.getField("sttEndpoint"); e && e->isString() && !e->strVal.empty()) sttEndpoint_ = e->strVal;
+    if (const auto* m = doc.getField("sttModel"); m && m->isString() && !m->strVal.empty()) sttModel_ = m->strVal;
+    if (const auto* sc = doc.getField("setupComplete"); sc && sc->isBool()) setupComplete_ = sc->boolVal;
     return true;
 }
 
@@ -79,7 +94,11 @@ bool LLMHost::saveConfig() const {
         << "  \"agentHostId\": " << openui::escapeJsonString(agentHostId_) << ",\n"
         << "  \"accessToken\": " << openui::escapeJsonString(oauthTokens_.accessToken) << ",\n"
         << "  \"refreshToken\": " << openui::escapeJsonString(oauthTokens_.refreshToken) << ",\n"
-        << "  \"tokenExpiresAt\": " << oauthTokens_.expiresAtEpoch << "\n"
+        << "  \"tokenExpiresAt\": " << oauthTokens_.expiresAtEpoch << ",\n"
+        << "  \"sttEndpoint\": " << openui::escapeJsonString(sttEndpoint_) << ",\n"
+        << "  \"sttModel\": " << openui::escapeJsonString(sttModel_) << ",\n"
+        << "  \"sttApiKey\": " << openui::escapeJsonString(sttApiKey_) << ",\n"
+        << "  \"setupComplete\": " << (setupComplete_ ? "true" : "false") << "\n"
         << "}\n";
     return true;
 }

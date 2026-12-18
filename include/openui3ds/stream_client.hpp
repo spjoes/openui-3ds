@@ -11,6 +11,9 @@ struct curl_slist;
 
 namespace openui3ds {
 
+// TLS settings shared by every HTTPS request (on 3DS: SD-card CA bundle if present).
+void applyTlsOptions(CURL* easy);
+
 // Smooth token-by-token local streamer for demonstrating progressive OpenUI Lang
 // rendering offline on 3DS hardware, emulators, and desktop simulator.
 class SimulatedStreamer {

@@ -12,7 +12,19 @@ build_3ds/
 openui3ds_config.json
 config.json
 .env
+.env.*
+*.pem
+*.key
+.claude/settings.local.json
 
 # OS / Editor
 .DS_Store
 *.swp
+.vscode/
+.idea/
+
+# Simulator --screenshot output
+*.bmp
+
+# Promo video project (Blender, footage, renders, audio): kept locally only
+video/

@@ -25,6 +25,7 @@ enum class DockAction : uint8_t {
     PrevDemo,
     NextDemo,
     AskAI,
+    Voice,
     SignInChatGPT,
     ReplayStream,
     ToggleInspector
@@ -39,6 +40,7 @@ struct InteractiveWidget {
         Switch,
         Tab,
         ListItem,
+        Radio,
         DockButton
     };
     Kind kind = Kind::Button;
@@ -147,6 +149,15 @@ private:
     UnknownComponentRenderer unknownRenderer_;
     DockCallback dockCallback_;
     RenderMetrics metrics_;
+
+    // Normalized view of session.rootTree() (official OpenUI signatures -> renderer shapes).
+    // Rebuilt only when the session produces a new tree.
+    openui::Value cachedSourceRoot_;
+    openui::Value cachedViewRoot_;
+    const openui::Value& viewRoot(const openui::Session& session);
+
+    // Component-level `visible` prop (Callout visible, Modal open) resolved against $state.
+    bool isHidden(const openui::Value& node, const openui::Session& session) const;
 
     // Smart dual-screen routing predicates
     bool hasContentForScreen(const openui::Value& node, const openui::Session& session,
