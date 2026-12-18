@@ -17,7 +17,9 @@ bool Citro2DCanvas::init() {
     gfxInitDefault();
     gfxSet3D(true); // Enable hardware stereoscopic 3D on the Top Screen
 
-    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) return false;
+    // Every texture or mode switch in Citro2D is a separate draw call in this buffer, and a
+    // full buffer is a hard panic in libctru, so give long pages plenty of room.
+    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 4)) return false;
     // Citro2D has one vertex buffer per frame, shared by both eyes and the bottom screen.
     // Each glyph is one object, so text-heavy pages in 3D outgrow the 4096 default.
     if (!C2D_Init(MAX_OBJECTS)) {
@@ -113,8 +115,11 @@ void Citro2DCanvas::pollInput(InputState& out) {
 // C2D_DrawText doesn't check for room in the vertex buffer: once it's full, glyphs are
 // written past its end and corrupt the indices of things drawn earlier in the frame
 // (letters vanishing from the headers). Count objects ourselves and skip what won't fit.
+// The GPU command buffer has the same problem: libctru panics when it overflows, so stop
+// drawing at 90% instead.
 bool Citro2DCanvas::reserve(size_t objects) {
     if (objectsThisFrame_ + objects > MAX_OBJECTS) return false;
+    if (C3D_GetCmdBufUsage() > 0.9f) return false;
     objectsThisFrame_ += objects;
     return true;
 }
@@ -139,15 +144,25 @@ void Citro2DCanvas::endFrame() {
     C3D_FrameEnd(0);
 }
 
+// Long pages are laid out in full and scrolled, so most of what gets drawn is outside
+// the clip rect. The scissor would hide it anyway; skipping it here saves the vertices
+// and draw calls.
+bool Citro2DCanvas::visible(float x, float y, float w, float h) const {
+    const float m = 2.0f;
+    return x + w >= clip_.x - m && x <= clip_.x + clip_.w + m &&
+           y + h >= clip_.y - m && y <= clip_.y + clip_.h + m;
+}
+
 void Citro2DCanvas::drawRect(float x, float y, float w, float h, Color color, float depth) {
-    if (!reserve(1)) return;
-    C2D_DrawRectSolid(shiftX(x, depth), shiftY(y, depth), 0.5f, w, h, color.toC2D());
+    float sx = shiftX(x, depth), sy = shiftY(y, depth);
+    if (!visible(sx, sy, w, h) || !reserve(1)) return;
+    C2D_DrawRectSolid(sx, sy, 0.5f, w, h, color.toC2D());
 }
 
 void Citro2DCanvas::drawRectOutline(float x, float y, float w, float h, float thickness, Color color, float depth) {
-    if (!reserve(4)) return;
     float sx = shiftX(x, depth);
     float sy = shiftY(y, depth);
+    if (!visible(sx, sy, w, h) || !reserve(4)) return;
     u32 c = color.toC2D();
     C2D_DrawRectSolid(sx, sy, 0.5f, w, thickness, c);
     C2D_DrawRectSolid(sx, sy + h - thickness, 0.5f, w, thickness, c);
@@ -156,23 +171,26 @@ void Citro2DCanvas::drawRectOutline(float x, float y, float w, float h, float th
 }
 
 void Citro2DCanvas::drawLine(float x1, float y1, float x2, float y2, float thickness, Color color, float depth) {
-    if (!reserve(1)) return;
-    C2D_DrawLine(shiftX(x1, depth), shiftY(y1, depth), color.toC2D(),
-                 shiftX(x2, depth), shiftY(y2, depth), color.toC2D(),
-                 thickness, 0.5f);
+    float ax = shiftX(x1, depth), ay = shiftY(y1, depth), bx = shiftX(x2, depth), by = shiftY(y2, depth);
+    float t = thickness;
+    if (!visible(std::min(ax, bx) - t, std::min(ay, by) - t, std::fabs(bx - ax) + 2 * t, std::fabs(by - ay) + 2 * t) ||
+        !reserve(1)) return;
+    C2D_DrawLine(ax, ay, color.toC2D(), bx, by, color.toC2D(), thickness, 0.5f);
 }
 
 void Citro2DCanvas::drawCircle(float cx, float cy, float radius, Color color, float depth) {
-    if (!reserve(1)) return;
-    C2D_DrawCircleSolid(shiftX(cx, depth), shiftY(cy, depth), 0.5f, radius, color.toC2D());
+    float sx = shiftX(cx, depth), sy = shiftY(cy, depth);
+    if (!visible(sx - radius, sy - radius, 2 * radius, 2 * radius) || !reserve(1)) return;
+    C2D_DrawCircleSolid(sx, sy, 0.5f, radius, color.toC2D());
 }
 
 void Citro2DCanvas::drawTriangle(float x0, float y0, float x1, float y1, float x2, float y2, Color color, float depth) {
-    if (!reserve(1)) return;
+    float ax = shiftX(x0, depth), ay = shiftY(y0, depth), bx = shiftX(x1, depth), by = shiftY(y1, depth);
+    float cx = shiftX(x2, depth), cy = shiftY(y2, depth);
+    float minX = std::min({ax, bx, cx}), minY = std::min({ay, by, cy});
+    if (!visible(minX, minY, std::max({ax, bx, cx}) - minX, std::max({ay, by, cy}) - minY) || !reserve(1)) return;
     u32 c = color.toC2D();
-    C2D_DrawTriangle(shiftX(x0, depth), shiftY(y0, depth), c,
-                     shiftX(x1, depth), shiftY(y1, depth), c,
-                     shiftX(x2, depth), shiftY(y2, depth), c, 0.5f);
+    C2D_DrawTriangle(ax, ay, c, bx, by, c, cx, cy, c, 0.5f);
 }
 
 float Citro2DCanvas::measureTextWidth(const std::string& text, float scale) {
@@ -195,11 +213,14 @@ float Citro2DCanvas::measureTextHeight(float scale) {
 
 void Citro2DCanvas::drawText(float x, float y, float scale, Color color, const std::string& text, float depth) {
     if (text.empty()) return;
+    float sx = shiftX(x, depth), sy = shiftY(y, depth);
+    // Only the line's height is checked; measuring the width would cost more than it saves.
+    if (!visible(clip_.x, sy, 1.0f, 30.0f * scale)) return;
     C2D_Text t;
     C2D_TextParse(&t, dynamicBuf_, text.c_str());
     if (t.end <= t.begin || !reserve(t.end - t.begin)) return;
     C2D_TextOptimize(&t);
-    C2D_DrawText(&t, C2D_WithColor, shiftX(x, depth), shiftY(y, depth), 0.5f, scale, scale, color.toC2D());
+    C2D_DrawText(&t, C2D_WithColor, sx, sy, 0.5f, scale, scale, color.toC2D());
 }
 
 uint32_t Citro2DCanvas::createTexture(const uint8_t* rgba, int w, int h) {
@@ -252,10 +273,11 @@ void Citro2DCanvas::destroyTexture(uint32_t id) {
 
 void Citro2DCanvas::drawTexture(uint32_t id, float x, float y, float w, float h, float depth) {
     auto it = textures_.find(id);
-    if (it == textures_.end() || !reserve(1)) return;
+    float sx = shiftX(x, depth), sy = shiftY(y, depth);
+    if (it == textures_.end() || !visible(sx, sy, w, h) || !reserve(1)) return;
     Texture* t = it->second;
     C2D_Image img{&t->tex, &t->sub};
-    C2D_DrawImageAt(img, shiftX(x, depth), shiftY(y, depth), 0.5f, nullptr,
+    C2D_DrawImageAt(img, sx, sy, 0.5f, nullptr,
                     w / static_cast<float>(t->sub.width), h / static_cast<float>(t->sub.height));
 }
 
@@ -271,6 +293,8 @@ void Citro2DCanvas::setClip(const Rect& r) {
     // what's pending first, or it gets drawn with the new scissor and parts of it (like
     // the header's last few glyphs) get clipped away.
     C2D_Flush();
+    clip_ = Rect{static_cast<float>(left), static_cast<float>(top),
+                 static_cast<float>(right - left), static_cast<float>(bottom - top)};
     C3D_SetScissor(GPU_SCISSOR_NORMAL,
                    static_cast<u32>(screenH) - bottom,
                    left,
@@ -280,6 +304,9 @@ void Citro2DCanvas::setClip(const Rect& r) {
 
 void Citro2DCanvas::clearClip() {
     C2D_Flush();
+    bool bottomScreen = activeTarget_ == ScreenTarget::Bottom;
+    clip_ = Rect{0.0f, 0.0f, static_cast<float>(bottomScreen ? BOTTOM_SCREEN_W : TOP_SCREEN_W),
+                 static_cast<float>(bottomScreen ? BOTTOM_SCREEN_H : TOP_SCREEN_H)};
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
 }
 

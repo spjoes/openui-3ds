@@ -54,6 +54,8 @@ private:
     // (16384 quads) is the ceiling.
     static constexpr size_t MAX_OBJECTS = 16384;
     bool reserve(size_t objects);
+    bool visible(float x, float y, float w, float h) const;
+    Rect clip_{0.0f, 0.0f, 400.0f, 240.0f};
     size_t objectsThisFrame_ = 0;
 
     struct Texture {
