@@ -1,4 +1,5 @@
 #include "openui3ds/oauth.hpp"
+#include "openui3ds/stream_client.hpp"
 
 #include "openui/value.hpp"
 
@@ -655,16 +656,7 @@ bool ChatGPTOAuth::postTokenRequest(const std::string& formBody, OAuthTokens& ou
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &tokenWriteCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
-#ifdef __3DS__
-    std::ifstream caCheck("sdmc:/3ds/openui3ds/cacert.pem");
-    if (caCheck.good()) {
-        curl_easy_setopt(curl, CURLOPT_CAINFO, "sdmc:/3ds/openui3ds/cacert.pem");
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    } else {
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-    }
-#endif
+    applyTlsOptions(curl);
 
     CURLcode res = curl_easy_perform(curl);
     long httpCode = 0;

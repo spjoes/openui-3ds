@@ -179,7 +179,7 @@ while (true) {
 
 ## Notes & Quirks
 
-- **TLS certificates on 3DS**: `3ds-mbedtls` has no system CA bundle. If you place a Mozilla `cacert.pem` at `sdmc:/3ds/openui3ds/cacert.pem`, peer verification is enabled automatically; otherwise it falls back to unverified TLS so HTTPS works out of the box.
+- **TLS certificates on 3DS**: `3ds-mbedtls` has no CA store of its own, and the 3DS's built-in one is too old for today's sites. Luma3DS and the Homebrew Menu (2.4.2+) ship Mozilla's bundle at `sdmc:/config/ssl/cacert.pem`, and the app verifies certificates against it (or against `sdmc:/3ds/openui3ds/cacert.pem` if you put one there). With neither file, HTTPS still works but without certificate checks, so update Luma3DS if yours is missing.
 - **Images**: downloads are capped at 6 MB and 6 megapixels, decoded one per frame, and downscaled to at most 512 px on the long side. Up to 12 stay in texture memory; older ones are freed and reload if they come back on screen. Relative paths are read from `sdmc:/3ds/openui3ds/`.
 - **OAuth callback fallback**: If your router blocks phone-to-3DS traffic on port `1455` during Sign in with ChatGPT, tap **Paste Auth Code (`swkbd`)** on the bottom screen and paste the `code` parameter (or full redirect URL).
 - **Queries while streaming**: Per OpenUI Lang 1.0 (§4.6), `Query` statements render their default values while streaming and execute once the stream completes.

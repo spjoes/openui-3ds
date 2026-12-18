@@ -95,17 +95,24 @@ void HttpStreamClient::shutdownNetwork() {
 
 void applyTlsOptions(CURL* easy) {
 #ifdef __3DS__
-    // On 3DS, use bundled SD card CA store if present; otherwise allow mbedTLS handshake
-    // without a system CA store so direct HTTPS to OpenAI/Gemini/OpenRouter works out of the box.
-    std::ifstream caCheck("sdmc:/3ds/openui3ds/cacert.pem");
-    if (caCheck.good()) {
-        curl_easy_setopt(easy, CURLOPT_CAINFO, "sdmc:/3ds/openui3ds/cacert.pem");
-        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 1L);
-        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 2L);
-    } else {
-        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 0L);
-        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 0L);
+    // 3ds-mbedtls has no CA store of its own. Luma3DS and the Homebrew Menu (2.4.2+) ship
+    // Mozilla's bundle at sdmc:/config/ssl/cacert.pem for curl-based homebrew, so use that,
+    // or one placed in our own folder. Without either, HTTPS still works but unverified.
+    static const char* const kCaBundles[] = {
+        "sdmc:/config/ssl/cacert.pem",
+        "sdmc:/3ds/openui3ds/cacert.pem",
+    };
+    for (const char* path : kCaBundles) {
+        std::ifstream caCheck(path);
+        if (caCheck.good()) {
+            curl_easy_setopt(easy, CURLOPT_CAINFO, path);
+            curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 1L);
+            curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 2L);
+            return;
+        }
     }
+    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 0L);
 #else
     (void)easy;
 #endif
