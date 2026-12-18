@@ -5,6 +5,7 @@
 #include "openui3ds/theme.hpp"
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -67,6 +68,7 @@ struct RenderMetrics {
     float contentHeightTop = 0.0f;
     float contentHeightBottom = 0.0f;
     uint32_t lastFrameUs = 0;
+    std::vector<std::string> unknownComponents; // types drawn with the fallback box this frame
 };
 
 // Reusable native Nintendo 3DS OpenUI Renderer.
@@ -170,6 +172,29 @@ private:
                      float x, float y, float maxW, float baseDepth,
                      const std::string& enclosingForm, bool collectHits,
                      bool isTopScreen, bool insideExplicitBranch = false);
+
+    // Per-family node renderers, called by renderNode. Each returns nullopt when the node
+    // isn't one of its types.
+    // renderer_layout.cpp
+    std::optional<float> renderLayoutNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
+                                          float x, float y, float maxW, float baseDepth,
+                                          const std::string& enclosingForm, bool collectHits,
+                                          bool isTopScreen, bool insideExplicitBranch);
+    // renderer_content.cpp
+    std::optional<float> renderContentNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
+                                           float x, float y, float maxW, float baseDepth,
+                                           const std::string& enclosingForm, bool collectHits,
+                                           bool isTopScreen, bool insideExplicitBranch);
+    // renderer_charts.cpp
+    std::optional<float> renderChartsNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
+                                          float x, float y, float maxW, float baseDepth,
+                                          const std::string& enclosingForm, bool collectHits,
+                                          bool isTopScreen, bool insideExplicitBranch);
+    // renderer_forms.cpp
+    std::optional<float> renderFormsNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
+                                         float x, float y, float maxW, float baseDepth,
+                                         const std::string& enclosingForm, bool collectHits,
+                                         bool isTopScreen, bool insideExplicitBranch);
 
     float measureNodeHeight(Canvas& canvas, openui::Session& session, const openui::Value& node,
                             float maxW, const std::string& enclosingForm,

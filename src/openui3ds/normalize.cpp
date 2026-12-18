@@ -226,7 +226,7 @@ Value pie(const Value& n, const std::string& stmt, const std::string& forcedVari
     } else {
         slices = zipSlices(labels, values, stmt);
     }
-    if (!variant.empty() && !oneOf(variant, {"pie", "donut", "bar"})) {
+    if (!variant.empty() && !oneOf(variant, {"pie", "donut", "bar", "radial"})) {
         if (title.empty()) title = variant;
         variant.clear();
     }
@@ -305,7 +305,7 @@ Value transform(const Value& n) {
                                    {"visible", copyOrNull(prop(n, "open"))}});
     }
     if (t == "Accordion") {
-        return make("Tabs", stmt, {{"items", copyOrNull(prop(n, "items"))}});
+        return make("Accordion", stmt, {{"items", copyOrNull(prop(n, "items"))}});
     }
     if (t == "TabItem" || t == "AccordionItem") {
         std::string label = str(n, "trigger");
@@ -315,8 +315,7 @@ Value transform(const Value& n) {
                                       {"content", copyOrNull(prop(n, "content"))}});
     }
     if (t == "Steps") {
-        return make("ListBlock", stmt, {{"items", copyOrNull(prop(n, "items"))},
-                                        {"numbered", Value::makeBool(true)}});
+        return make("Steps", stmt, {{"items", copyOrNull(prop(n, "items"))}});
     }
     if (t == "StepsItem") {
         return make("ListItem", stmt, {{"title", s(str(n, "title"))},
@@ -524,7 +523,8 @@ Value transform(const Value& n) {
     }
 
     // ---- Charts ----
-    if (t == "BarChart" || t == "RadarChart") return chart(n, stmt, "BarChart", false, false);
+    if (t == "BarChart") return chart(n, stmt, "BarChart", false, false);
+    if (t == "RadarChart") return chart(n, stmt, "RadarChart", false, false);
     if (t == "HorizontalBarChart") return chart(n, stmt, "BarChart", true, false);
     if (t == "LineChart") return chart(n, stmt, "LineChart", false, false);
     if (t == "AreaChart") return chart(n, stmt, "LineChart", false, true);
@@ -540,7 +540,7 @@ Value transform(const Value& n) {
             prop(n, "value") ? prop(n, "value")->toNumber() : 0.0)}});
     }
     if (t == "PieChart") return pie(n, stmt, "");
-    if (t == "RadialChart") return pie(n, stmt, "donut");
+    if (t == "RadialChart") return pie(n, stmt, "radial");
     if (t == "SingleStackedBarChart") return pie(n, stmt, "bar");
     if (t == "Chart") { // framework examples: Chart(type, labels, series[{name, values}], title)
         std::string type = str(n, "type");
@@ -579,6 +579,8 @@ Value transform(const Value& n) {
     }
     if (t == "TextArea") {
         return make("Input", stmt, {{"name", s(str(n, "name"))},
+                                    {"rows", Value::makeNumber(prop(n, "rows") && prop(n, "rows")->isNumber()
+                                                               ? std::clamp(prop(n, "rows")->numVal, 2.0, 6.0) : 3.0)},
                                     {"placeholder", s(str(n, "placeholder"))},
                                     {"rules", copyOrNull(prop(n, "rules"))},
                                     {"value", copyOrNull(prop(n, "value"))}});

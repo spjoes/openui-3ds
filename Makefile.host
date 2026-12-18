@@ -23,6 +23,11 @@ RENDER_SRCS := \
 	src/openui3ds/canvas.cpp \
 	src/openui3ds/sdl2_canvas.cpp \
 	src/openui3ds/renderer.cpp \
+	src/openui3ds/renderer_layout.cpp \
+	src/openui3ds/renderer_content.cpp \
+	src/openui3ds/renderer_charts.cpp \
+	src/openui3ds/renderer_forms.cpp \
+	src/openui3ds/renderer_input.cpp \
 	src/openui3ds/hardware.cpp \
 	src/openui3ds/oauth.cpp \
 	src/openui3ds/llm_host.cpp \
@@ -32,7 +37,7 @@ RENDER_SRCS := \
 
 CORE_OBJS := $(patsubst src/openui/%.cpp,$(BUILD)/core_%.o,$(CORE_SRCS))
 
-.PHONY: all test sim lib clean
+.PHONY: all test sim lib clean render-check
 
 all: lib test sim
 
@@ -57,6 +62,14 @@ sim: $(BUILD)/openui3ds_sim
 
 $(BUILD)/openui3ds_sim: $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(SDL2_CFLAGS) $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp $(SDL2_LIBS) -lcurl -o $@
+
+# Render every built-in demo and examples/*.oui headless; fails on errors or undrawable components
+# (tests/render/all-components.oui uses every component in the library at least once)
+render-check: $(BUILD)/openui3ds_sim
+	SDL_VIDEODRIVER=dummy ./$(BUILD)/openui3ds_sim --check-all
+	@for f in tests/render/*.oui; do \
+		SDL_VIDEODRIVER=dummy ./$(BUILD)/openui3ds_sim --file $$f --screenshot $(BUILD)/render-check.bmp || exit 1; \
+	done
 
 clean:
 	rm -rf $(BUILD)

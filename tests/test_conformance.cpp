@@ -275,6 +275,19 @@ static void runNormalizeTests() {
     assert(form.getProp("children")->arrVal->size() == 2);
     assert(typeOf(*form.getProp("buttons")) == "Buttons");
     assert(typeOf(*child(form, "children", 1).getProp("input")) == "Input");
+    assert(child(form, "children", 1).getProp("input")->getPropNumber("rows") == 3.0);
+
+    // Radar and radial charts get their own renderers
+    root = parseNormalized(
+        "root = Stack([radar, radial])\n"
+        "radar = RadarChart([\"Speed\", \"Power\", \"Range\"], [Series(\"A\", [3, 5, 2])])\n"
+        "radial = RadialChart([\"Done\", \"Left\"], [7, 3])\n");
+    const Value& radar = child(root, "children", 0);
+    assert(typeOf(radar) == "RadarChart" && radar.getProp("labels")->arrVal->size() == 3);
+    assert(child(radar, "series", 0).getPropString("name") == "A");
+    const Value& radial = child(root, "children", 1);
+    assert(typeOf(radial) == "PieChart" && radial.getPropString("variant") == "radial");
+    assert(radial.getProp("slices")->arrVal->size() == 2);
 
     // Inputs: Slider, RadioGroup, CheckBoxGroup, Steps, Accordion
     root = parseNormalized(
@@ -290,8 +303,11 @@ static void runNormalizeTests() {
     assert(typeOf(child(root, "children", 1)) == "RadioGroup");
     const Value& cbItem = child(child(root, "children", 2), "children", 0);
     assert(typeOf(cbItem) == "Switch" && cbItem.getPropString("style") == "checkbox" && cbItem.getPropBool("defaultValue"));
-    assert(child(root, "children", 3).getPropBool("numbered"));
-    assert(typeOf(child(root, "children", 4)) == "Tabs");
+    const Value& steps = child(root, "children", 3);
+    assert(typeOf(steps) == "Steps");
+    assert(child(steps, "items", 0).getPropString("title") == "One");
+    assert(child(steps, "items", 0).getPropString("subtitle") == "Do it");
+    assert(typeOf(child(root, "children", 4)) == "Accordion");
     assert(child(child(root, "children", 4), "items", 0).getPropString("label") == "Section");
 
     // Framework-example components: Row(children), Card(title, children), Chart(type, ...)

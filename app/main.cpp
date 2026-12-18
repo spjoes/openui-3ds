@@ -71,8 +71,9 @@ static void appendExampleFiles(std::vector<DemoProgram>& demos, const std::strin
 
 int main(int argc, char** argv) {
     // Desktop flags: --demo <n|name>, --file <program.oui>, --inspector, --setup [step], --voice,
-    //                --screenshot <out.bmp>
+    //                --screenshot <out.bmp>, --check-all
     std::string argDemo, argFile, argShot;
+    bool argCheckAll = false;
     bool argInspector = false;
     bool argVoice = false;
     int argSetup = -1;
@@ -82,6 +83,7 @@ int main(int argc, char** argv) {
         else if (a == "--file" && i + 1 < argc) argFile = argv[++i];
         else if (a == "--screenshot" && i + 1 < argc) argShot = argv[++i];
         else if (a == "--inspector") argInspector = true;
+        else if (a == "--check-all") argCheckAll = true;
         else if (a == "--voice") argVoice = true;
         else if (a == "--setup") {
             argSetup = 0;
@@ -443,6 +445,52 @@ int main(int argc, char** argv) {
         canvas.endFrame();
     };
 
+#ifndef __3DS__
+    // Problems that make a render check fail: parse or runtime errors, and components that
+    // fell back to the "[Component: X]" placeholder because nothing knows how to draw them.
+    auto renderProblems = [&]() {
+        std::vector<std::string> problems;
+        for (const auto& e : session.program().parseErrors) problems.push_back("parse " + e.code + ": " + e.message);
+        for (const auto& e : session.lastEval().errors) problems.push_back(e.source + " " + e.code + ": " + e.message);
+        for (const auto& u : renderer.metrics().unknownComponents) problems.push_back("no renderer for " + u);
+        if (session.rootTree().isNull()) problems.push_back("nothing to render (no root)");
+        return problems;
+    };
+    auto reportProblems = [&](const std::string& label, const std::vector<std::string>& problems) {
+        std::printf("render-check %-22s %3d nodes  %s\n", label.c_str(), renderer.metrics().nodeCount,
+                    problems.empty() ? "ok" : "FAIL");
+        for (const auto& p : problems) std::printf("    - %s\n", p.c_str());
+    };
+
+    // --check-all: render every built-in demo and example file headless, with 3D on, and
+    // apply each demo's edit patch too. Exits non-zero if anything fails. Used by CI.
+    if (argCheckAll) {
+        int failed = 0;
+        for (size_t i = 0; i < demos.size(); ++i) {
+            loadDemo(i, false);
+            renderer.renderFrame(canvas, session, 0.0f);
+            renderer.renderFrame(canvas, session, 1.0f);
+            auto problems = renderProblems();
+            reportProblems(demos[i].name, problems);
+            failed += problems.empty() ? 0 : 1;
+            if (!demos[i].patchSource.empty()) {
+                session.applyPatch(demos[i].patchSource);
+                renderer.renderFrame(canvas, session, 1.0f);
+                problems = renderProblems();
+                reportProblems(demos[i].name + " +patch", problems);
+                failed += problems.empty() ? 0 : 1;
+            }
+        }
+        std::printf("render-check: %zu programs, %d failed\n", demos.size(), failed);
+        hardware.shutdown();
+        canvas.shutdown();
+        HttpStreamClient::shutdownNetwork();
+        return failed ? 1 : 0;
+    }
+#else
+    (void)argCheckAll;
+#endif
+
     // Start by streaming the first demo (or render it at once for a screenshot)
     loadDemo(startDemo, argShot.empty());
     if (argInspector) renderer.cycleBottomMode();
@@ -652,9 +700,19 @@ int main(int argc, char** argv) {
                              hardware.smoothedTiltX(), hardware.smoothedTiltY());
     }
 
+    // --screenshot doubles as a render check for CI: fail on errors or components we can't draw
+    int exitCode = 0;
+#ifndef __3DS__
+    if (!argShot.empty()) {
+        auto problems = renderProblems();
+        reportProblems(demos[demoIdx].name, problems);
+        if (!problems.empty()) exitCode = 1;
+    }
+#endif
+
     llmHost.cancel();
     hardware.shutdown();
     canvas.shutdown();
     HttpStreamClient::shutdownNetwork();
-    return 0;
+    return exitCode;
 }

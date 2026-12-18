@@ -1,0 +1,6 @@
+root = Stack([radar, radial, steps, faq, feedback])
+radar = RadarChart(["Speed", "Battery", "Screen", "Games", "Price"], [Series("3DS", [3, 4, 3, 5, 4]), Series("3DS XL", [3, 5, 5, 5, 3])])
+radial = RadialChart(["Storage", "Battery", "Wi-Fi"], [62, 85, 40])
+steps = Steps([StepsItem("Copy the .3dsx", "Put openui3ds.3dsx in /3ds/openui3ds/ on the SD card"), StepsItem("Open the Homebrew Launcher"), StepsItem("Connect a model", "Sign in with ChatGPT or paste an API key")])
+faq = Accordion([AccordionItem("what", "What is this?", [TextContent("An OpenUI Lang renderer that runs on the 3DS itself.")]), AccordionItem("net", "Does it need a PC?", [TextContent("No. Requests go out over the 3DS's own Wi-Fi.")])])
+feedback = Form("feedback", Buttons([Button("Send")]), [FormControl("Notes", TextArea("notes", "Anything else?", 3)), CheckBoxGroup("opts", [CheckBoxItem("Email me", "Replies go to your inbox", "email", true), CheckBoxItem("Join the beta", "", "beta")])])

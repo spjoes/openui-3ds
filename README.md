@@ -6,6 +6,7 @@ The repo is split into two libraries and a showcase app:
 
 - `libopenui` (`include/openui/`, `src/openui/`): platform-independent C++17 OpenUI Lang 1.0 lexer, streaming parser (`autoClose`, statement caching, `mergeStatements`), evaluator (all 14 `@` built-ins, ECMA-262 coercion, `$state`, forms, all 9 validation rules, `Query`/`Mutation`, error recovery). Passes **59/59** official OpenUI 1.0 conformance fixtures.
 - `libopenui3ds` (`include/openui3ds/`, `src/openui3ds/`): layout engine and renderer for 64 components (the official OpenUI `openuiLibrary` set plus 3DS additions) targeting Citro2D/Citro3D on 3DS (`#ifdef __3DS__`) and an SDL2 dual-screen simulator on macOS/Linux (`#ifndef __3DS__`).
+  The renderer is split by component family: `renderer_layout.cpp`, `renderer_content.cpp`, `renderer_charts.cpp` and `renderer_forms.cpp`, with screen passes in `renderer.cpp` and touch and button handling in `renderer_input.cpp`.
 - `app/`: homebrew app with 6 built-in offline demos, a first-run setup wizard, voice prompts, live progressive streaming playback, and direct HTTPS LLM streaming over 3DS Wi-Fi.
 
 ## Official component names
@@ -22,6 +23,24 @@ b = Button("Ship it")
 ```
 
 More samples are in [`examples/`](examples/). The simulator loads them as extra demos after the built-in ones; on a 3DS, copy them to `sdmc:/3ds/openui3ds/examples/`.
+
+## Component support
+
+All 64 components in the library render on the 3DS:
+
+`Stack`, `Row`, `Card`, `CardHeader`, `InlineHeader`, `Header`, `Separator`, `Tabs`, `TabItem`, `Accordion`, `AccordionItem`, `Steps`, `StepsItem`, `Carousel`, `Modal`, `DualScreen`, `Text`, `TextContent`, `MarkDownRenderer`, `Label`, `Callout`, `TextCallout`, `CodeBlock`, `Image`, `ImageBlock`, `ImageGallery`, `Tag`, `TagBlock`, `ListBlock`, `ListItem`, `EntityList`, `Stat`, `Metric`, `ProgressBar`, `Table`, `Col`, `Chart`, `BarChart`, `HorizontalBarChart`, `LineChart`, `AreaChart`, `RadarChart`, `Series`, `PieChart`, `RadialChart`, `SingleStackedBarChart`, `Slice`, `Form`, `FormControl`, `Input`, `TextArea`, `DatePicker`, `Select`, `SelectItem`, `Slider`, `Switch`, `SwitchGroup`, `SwitchItem`, `CheckBoxGroup`, `CheckBoxItem`, `RadioGroup`, `RadioItem`, `Button`, `Buttons`.
+
+Most have their own renderer. These are drawn with a close native equivalent:
+
+| Component | On the 3DS |
+|---|---|
+| `Modal` | An elevated card, shown while its `open` binding is true |
+| `Carousel` | Slides stacked vertically |
+| `Image`, `ImageBlock`, `ImageGallery` | A labelled placeholder per image. The app doesn't download or decode images. |
+| `DatePicker` | A text field with a `YYYY-MM-DD` hint that opens the keyboard |
+| `MarkDownRenderer` | Wrapped text. Links become buttons with a QR code; bold, italics and headings are dropped. |
+
+`make -f Makefile.host render-check` renders every built-in demo, every file in `examples/`, and [`tests/render/all-components.oui`](tests/render/all-components.oui) (which uses each component at least once) headless, with 3D on. It fails if a program has errors or any component falls back to the unknown-component placeholder. CI runs it on every push.
 
 ## How it uses the 3DS
 
@@ -73,6 +92,9 @@ git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
 ./build/openui3ds_sim --file examples/sales-kpis.oui
 ./build/openui3ds_sim --demo 5 --screenshot out.bmp   # render once, save both screens
 ./build/openui3ds_sim --setup 3              # open the setup wizard at a step
+
+# Render-check every demo, example and tests/render/*.oui headless (what CI runs)
+make -f Makefile.host render-check
 ```
 
 ## Connecting an LLM
@@ -145,8 +167,6 @@ while (true) {
     renderer.renderFrame(canvas, session, input.slider3D);
 }
 ```
-
-Supported components (64): `Stack`, `Row`, `Card`, `CardHeader`, `InlineHeader`, `Header`, `Separator`, `Tabs`, `TabItem`, `Accordion`, `AccordionItem`, `Steps`, `StepsItem`, `Carousel`, `Modal`, `DualScreen`, `Text`, `TextContent`, `MarkDownRenderer`, `Label`, `Callout`, `TextCallout`, `CodeBlock`, `Image`, `ImageBlock`, `ImageGallery`, `Tag`, `TagBlock`, `ListBlock`, `ListItem`, `EntityList`, `Stat`, `Metric`, `ProgressBar`, `Table`, `Col`, `Chart`, `BarChart`, `HorizontalBarChart`, `LineChart`, `AreaChart`, `RadarChart`, `Series`, `PieChart`, `RadialChart`, `SingleStackedBarChart`, `Slice`, `Form`, `FormControl`, `Input`, `TextArea`, `DatePicker`, `Select`, `SelectItem`, `Slider`, `Switch`, `SwitchGroup`, `SwitchItem`, `CheckBoxGroup`, `CheckBoxItem`, `RadioGroup`, `RadioItem`, `Button`, `Buttons`.
 
 ## Notes & Quirks
 

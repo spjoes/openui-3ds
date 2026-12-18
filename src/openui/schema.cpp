@@ -409,7 +409,7 @@ LibrarySpec createStandard3DSLibrary() {
         {req("items", PropType::Array), bind("activeTab")});
     add("TabItem", "TabItem(value: string, trigger: string, content: Component[])", "One tab: id, label, content",
         {req("value"), opt("trigger"), req("content", PropType::Array)});
-    add("Accordion", "Accordion(items: AccordionItem[])", "Collapsible sections (shown as tabs on 3DS)",
+    add("Accordion", "Accordion(items: AccordionItem[])", "Collapsible sections, one open at a time",
         {req("items", PropType::Array)});
     add("AccordionItem", "AccordionItem(value: string, trigger: string, content: Component[])", "One section",
         {req("value"), opt("trigger"), req("content", PropType::Array)});
@@ -468,12 +468,12 @@ LibrarySpec createStandard3DSLibrary() {
     chart2D("LineChart", lineSig, "Trend over categories");
     chart2D("AreaChart", lineSig, "Filled trend");
     chart2D("HorizontalBarChart", barSig, "Horizontal bars; good for long labels and rankings");
-    add("RadarChart", "RadarChart(labels: string[], series: Series[])", "Compare variables (bars on 3DS)",
+    add("RadarChart", "RadarChart(labels: string[], series: Series[])", "Compare several variables on one spider chart",
         {req("labels", PropType::Array), req("series", PropType::Array)});
     add("Series", "Series(category: string, values: number[])", "One data series", {req("category"), req("values", PropType::Array)});
     add("PieChart", "PieChart(labels: string[], values: number[], variant?: \"pie\" | \"donut\")", "Part-to-whole",
         {req("labels", PropType::Array), opt("values"), opt("variant"), opt("appearance")});
-    add("RadialChart", "RadialChart(labels: string[], values: number[])", "Proportions",
+    add("RadialChart", "RadialChart(labels: string[], values: number[])", "Concentric arcs, one per value",
         {req("labels", PropType::Array), opt("values")});
     add("SingleStackedBarChart", "SingleStackedBarChart(labels: string[], values: number[])", "One stacked bar",
         {req("labels", PropType::Array), opt("values")});
