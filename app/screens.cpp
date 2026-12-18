@@ -60,39 +60,6 @@ void bottomBar(Canvas& c, const Theme& th, const std::string& title) {
     c.drawText(10, 5, 0.42f, th.info, title);
 }
 
-void drawButtons(Canvas& c, const Theme& th, const std::vector<ScreenButton>& buttons) {
-    for (const auto& b : buttons) {
-        c.drawRoundedRect(b.rect.x, b.rect.y, b.rect.w, b.rect.h, 5.0f, b.color);
-        float scale = 0.42f;
-        float tw = c.measureTextWidth(b.label, scale);
-        float th2 = c.measureTextHeight(scale);
-        c.drawText(b.rect.x + std::max(6.0f, (b.rect.w - tw) * 0.5f), b.rect.y + (b.rect.h - th2) * 0.5f,
-                   scale, th.textPrimary, b.label);
-    }
-}
-
-int hitButton(const std::vector<ScreenButton>& buttons, const InputState& in) {
-    if (!in.touchUp) return -1;
-    for (const auto& b : buttons) {
-        if (b.rect.contains(in.touchX, in.touchY)) return b.id;
-    }
-    return -1;
-}
-
-void drawQr(Canvas& c, const QrMatrix& qr, float x, float y, float box) {
-    if (qr.size <= 0) return;
-    float cell = std::max(1.0f, std::floor(box / static_cast<float>(qr.size + 4)));
-    float size = cell * static_cast<float>(qr.size + 4);
-    c.drawRect(x, y, size, size, {255, 255, 255, 255});
-    for (int yy = 0; yy < qr.size; ++yy) {
-        for (int xx = 0; xx < qr.size; ++xx) {
-            if (qr.at(xx, yy)) {
-                c.drawRect(x + cell * (xx + 2), y + cell * (yy + 2), cell, cell, {12, 16, 24, 255});
-            }
-        }
-    }
-}
-
 // Microphone glyph: capsule, cradle, stand
 void drawMic(Canvas& c, float cx, float cy, Color col, Color bg) {
     c.drawRoundedRect(cx - 9, cy - 22, 18, 30, 9.0f, col);
@@ -129,6 +96,41 @@ std::string connectionSummary(const LLMHost& llm) {
 }
 
 } // namespace
+
+void drawButtons(Canvas& c, const Theme& th, const std::vector<ScreenButton>& buttons, float scale, float textDy) {
+    for (const auto& b : buttons) {
+        c.drawRoundedRect(b.rect.x, b.rect.y, b.rect.w, b.rect.h, 5.0f, b.color);
+        float tw = c.measureTextWidth(b.label, scale);
+        float ty = textDy >= 0.0f ? b.rect.y + textDy : b.rect.y + (b.rect.h - c.measureTextHeight(scale)) * 0.5f;
+        c.drawText(b.rect.x + std::max(6.0f, (b.rect.w - tw) * 0.5f), ty, scale, th.textPrimary, b.label);
+    }
+}
+
+int hitButton(const std::vector<ScreenButton>& buttons, const InputState& in) {
+    if (!in.touchUp) return -1;
+    for (const auto& b : buttons) {
+        if (b.rect.contains(in.touchX, in.touchY)) return b.id;
+    }
+    return -1;
+}
+
+float qrSide(const QrMatrix& qr, float box, float minCell) {
+    return std::max(minCell, std::floor(box / static_cast<float>(qr.size + 4))) * static_cast<float>(qr.size + 4);
+}
+
+void drawQr(Canvas& c, const QrMatrix& qr, float x, float y, float box, float minCell) {
+    if (qr.size <= 0) return;
+    float cell = std::max(minCell, std::floor(box / static_cast<float>(qr.size + 4)));
+    float size = cell * static_cast<float>(qr.size + 4);
+    c.drawRect(x, y, size, size, {255, 255, 255, 255});
+    for (int yy = 0; yy < qr.size; ++yy) {
+        for (int xx = 0; xx < qr.size; ++xx) {
+            if (qr.at(xx, yy)) {
+                c.drawRect(x + cell * (xx + 2), y + cell * (yy + 2), cell, cell, {12, 16, 24, 255});
+            }
+        }
+    }
+}
 
 // ===========================================================================
 // SetupWizard

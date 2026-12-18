@@ -90,9 +90,7 @@ void Citro2DCanvas::pollInput(InputState& out) {
 
     circlePosition cpos;
     hidCircleRead(&cpos);
-    out.circleX = std::clamp(static_cast<float>(cpos.dx) / 156.0f, -1.0f, 1.0f);
     out.circleY = std::clamp(static_cast<float>(cpos.dy) / 156.0f, -1.0f, 1.0f);
-    if (std::fabs(out.circleX) < 0.15f) out.circleX = 0.0f;
     if (std::fabs(out.circleY) < 0.15f) out.circleY = 0.0f;
 
     touchPosition tpos;
@@ -180,13 +178,15 @@ void Citro2DCanvas::drawTriangle(float x0, float y0, float x1, float y1, float x
 float Citro2DCanvas::measureTextWidth(const std::string& text, float scale) {
     if (text.empty()) return 0.0f;
     // Measuring happens many times per frame (layout, truncation), so it gets its own
-    // buffer and never eats into the glyphs available for drawing.
-    C2D_TextBufClear(measureBuf_);
-    C2D_Text t;
-    C2D_TextParse(&t, measureBuf_, text.c_str());
-    float w = 0.0f, h = 0.0f;
-    C2D_TextGetDimensions(&t, scale, scale, &w, &h);
-    return w;
+    // buffer and never eats into the glyphs available for drawing, and results are cached.
+    return widthCache_.get(text, scale, [this](const std::string& s, float sc) {
+        C2D_TextBufClear(measureBuf_);
+        C2D_Text t;
+        C2D_TextParse(&t, measureBuf_, s.c_str());
+        float w = 0.0f, h = 0.0f;
+        C2D_TextGetDimensions(&t, sc, sc, &w, &h);
+        return w;
+    });
 }
 
 float Citro2DCanvas::measureTextHeight(float scale) {

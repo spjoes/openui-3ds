@@ -78,7 +78,6 @@ public:
                       Value val, const std::string& componentType = "input",
                       const Value& rules = Value::makeNull());
     Value getFormField(const std::string& formName, const std::string& fieldName) const;
-    ValidationResult validateField(const std::string& formName, const std::string& fieldName) const;
     bool validateForm(const std::string& formName,
                       std::unordered_map<std::string, std::string>* outFieldErrors = nullptr) const;
     const std::unordered_map<std::string, std::string>& fieldErrors() const { return lastFieldErrors_; }
@@ -86,6 +85,8 @@ public:
     // Tools & Host Events
     void registerTool(const std::string& name, ToolHandler handler);
     void setEventCallback(HostEventCallback cb) { eventCallback_ = std::move(cb); }
+    // The most recent host events, oldest first (at most MAX_EMITTED_EVENTS are kept)
+    static constexpr size_t MAX_EMITTED_EVENTS = 64;
     const std::vector<HostEvent>& emittedEvents() const { return emittedEvents_; }
     void clearEmittedEvents() { emittedEvents_.clear(); }
 
@@ -128,6 +129,7 @@ private:
     bool runSingleQuery(const QueryDef& q, bool force);
     bool runSingleMutation(const MutationDef& m);
     Value buildFormStateSnapshot(const std::string& formName) const;
+    void emitEvent(const HostEvent& ev); // records it (capped) and calls the host callback
 };
 
 } // namespace openui

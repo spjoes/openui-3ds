@@ -5,7 +5,6 @@
 #include "renderer_internal.hpp"
 
 #include <algorithm>
-#include <cmath>
 
 namespace openui3ds {
 
@@ -153,12 +152,21 @@ float Renderer::drawSpans(Canvas& canvas, const std::vector<md::Span>& spans, fl
     return (cy - y) + lh;
 }
 
+std::shared_ptr<const std::vector<md::Block>> Renderer::parsedMarkdown(const std::string& text) {
+    auto it = markdownCache_.find(text);
+    if (it != markdownCache_.end()) return it->second;
+    if (markdownCache_.size() >= 64) markdownCache_.clear(); // a stream grows its text every chunk
+    auto blocks = std::make_shared<const std::vector<md::Block>>(md::parse(text));
+    markdownCache_.emplace(text, blocks);
+    return blocks;
+}
+
 float Renderer::renderMarkdown(Canvas& canvas, const std::string& text, float x, float y, float maxW,
                                float depth, float scale, Color color, bool isTopScreen) {
-    std::vector<md::Block> blocks = md::parse(text);
+    std::shared_ptr<const std::vector<md::Block>> blocks = parsedMarkdown(text);
     float cy = y;
     bool first = true;
-    for (const auto& b : blocks) {
+    for (const auto& b : *blocks) {
         if (!first) cy += 4.0f;
         first = false;
         switch (b.type) {
@@ -212,8 +220,7 @@ float Renderer::renderMarkdown(Canvas& canvas, const std::string& text, float x,
                     start = nl + 1;
                 }
                 float h = 8.0f + static_cast<float>(lines.size()) * lh;
-                canvas.drawRoundedRect(x, cy, maxW, h, 4.0f, Color{10, 13, 22, 255}, depth);
-                canvas.drawRectOutline(x, cy, maxW, h, 1.0f, theme_.border, depth);
+                drawPanel(canvas, x, cy, maxW, h, 4.0f, Color{10, 13, 22, 255}, theme_.border, depth);
                 float ly = cy + 4.0f;
                 for (const auto& l : lines) {
                     canvas.drawText(x + 6.0f, ly, cs, theme_.success, truncateText(canvas, l, cs, maxW - 12.0f), depth + 0.3f);

@@ -69,7 +69,6 @@ public:
                               OAuthTokens& outTokens, std::string& outError);
 
     OAuthState state() const { return state_; }
-    const std::string& authUrl() const { return authUrl_; }
     const std::string& redirectUri() const { return redirectUri_; }
     const QrMatrix& qrCode() const { return qr_; }
     const std::string& resolvedClientId() const { return clientId_; }

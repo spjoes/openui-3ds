@@ -4,13 +4,23 @@
 #include "renderer_internal.hpp"
 
 #include <algorithm>
-#include <cmath>
-#include <cstdio>
-#include <sstream>
 
 namespace openui3ds {
 
 using namespace detail;
+
+namespace {
+// A Carousel's position dots, centred in [x, x + maxW] on the line y
+void drawCarouselDots(Canvas& canvas, const Theme& theme, float x, float y, float maxW, size_t count, size_t idx,
+                      float depth) {
+    float dotsW = static_cast<float>(count) * 10.0f;
+    float dx = x + (maxW - dotsW) * 0.5f + 5.0f;
+    for (size_t i = 0; i < count; ++i) {
+        bool on = (i == idx);
+        canvas.drawCircle(dx + static_cast<float>(i) * 10.0f, y, on ? 3.0f : 2.0f, on ? theme.info : theme.border, depth);
+    }
+}
+} // namespace
 
 bool Renderer::cardItemHasControls(const openui::Value& item) const {
     const openui::Value* act = item.getProp("action");
@@ -33,8 +43,7 @@ float Renderer::renderCardItem(Canvas& canvas, openui::Session& session, const o
         float cy = y;
         if (hasAction) {
             float h = 24.0f;
-            canvas.drawRoundedRect(x, cy, w, h, 4.0f, theme_.surface, depth);
-            canvas.drawRectOutline(x, cy, w, h, 1.0f, theme_.border, depth);
+            drawPanel(canvas, x, cy, w, h, 4.0f, theme_.surface, theme_.border, depth);
             canvas.drawText(x + 7.0f, cy + 6.0f, 0.42f, theme_.textPrimary, truncateText(canvas, title, 0.42f, w - 30.0f), depth + 0.5f);
             drawIcon(canvas, "chevron-right", "", x + w - 12.0f, cy + h * 0.5f, 10.0f, theme_.info, depth + 0.5f);
             if (collectHits) {
@@ -60,7 +69,7 @@ float Renderer::renderCardItem(Canvas& canvas, openui::Session& session, const o
 
     std::string kind = item.getPropString("kind");
     std::string src = item.getPropString("src");
-    const openui::Value* parts = item.getProp("parts");
+    const openui::Array* parts = item.getPropArray("parts");
     const openui::Value* tag = item.getProp("tag");
     const openui::Value* price = item.getProp("price");
     const float pad = 6.0f, innerW = w - pad * 2.0f, d = depth + 0.5f;
@@ -77,8 +86,8 @@ float Renderer::renderCardItem(Canvas& canvas, openui::Session& session, const o
         } else if (tag) {
             cy += part(cv, *tag, x + pad, cy, innerW) + 4.0f;
         }
-        if (parts && parts->isArray() && parts->arrVal) {
-            const auto& ps = *parts->arrVal;
+        if (parts) {
+            const auto& ps = *parts;
             if (kind == "snippet" && !ps.empty()) { // label left, value right
                 float lw = innerW * 0.62f;
                 float h = part(cv, ps[0], x + pad, cy, lw);
@@ -112,40 +121,34 @@ float Renderer::renderCardItem(Canvas& canvas, openui::Session& session, const o
     float h = std::max(minH, body(dry));
     metrics_.nodeCount = savedNodes;
     bool tint = (item.getPropString("tint") == "gray");
-    canvas.drawRoundedRect(x, y, w, h, 5.0f, tint ? theme_.surfaceAlt : theme_.surface, depth);
-    canvas.drawRectOutline(x, y, w, h, 1.0f, hasAction ? theme_.info.withAlpha(150) : theme_.border, depth);
+    drawPanel(canvas, x, y, w, h, 5.0f, tint ? theme_.surfaceAlt : theme_.surface, hasAction ? theme_.info.withAlpha(150) : theme_.border, depth);
     body(canvas);
     return h;
 }
 
-std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]] openui::Session& session, const openui::Value& node,
+std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
         float x, float y, float maxW, float baseDepth,
-        [[maybe_unused]] const std::string& enclosingForm, [[maybe_unused]] bool collectHits,
-        [[maybe_unused]] bool isTopScreen, [[maybe_unused]] bool insideExplicitBranch) {
+        const std::string& enclosingForm, bool collectHits,
+        bool isTopScreen, bool insideExplicitBranch) {
     const auto& c = *node.compVal;
     const std::string& t = c.type;
-    (void)c;
 
     // --- Explicit DualScreen(top, bottom) ---
     if (t == "DualScreen") {
-        const openui::Value* branch = node.getProp(isTopScreen ? "top" : "bottom");
-        if (!branch || !branch->isArray() || !branch->arrVal) return 0.0f;
-        float cy = y;
-        for (const auto& child : *branch->arrVal) {
-            float h = renderNode(canvas, session, child, x, cy, maxW, baseDepth,
-                                 enclosingForm, collectHits, isTopScreen, true);
-            if (h > 0.0f) cy += h + 6.0f;
-        }
+        const openui::Array* branch = node.getPropArray(isTopScreen ? "top" : "bottom");
+        if (!branch) return 0.0f;
+        float cy = renderColumn(canvas, session, *branch, x, y, maxW, baseDepth,
+                                enclosingForm, collectHits, isTopScreen, true, 6.0f);
         return std::max(0.0f, cy - y - 6.0f);
     }
 
     // --- Stack ---
     if (t == "Stack") {
-        const openui::Value* ch = node.getProp("children");
-        if (!ch || !ch->isArray() || !ch->arrVal || ch->arrVal->empty()) return 0.0f;
+        const openui::Array* ch = node.getPropArray("children");
+        if (!ch || ch->empty()) return 0.0f;
 
         std::vector<const openui::Value*> visible;
-        for (const auto& child : *ch->arrVal) {
+        for (const auto& child : *ch) {
             if (hasContentForScreen(child, session, isTopScreen, insideExplicitBranch)) {
                 visible.push_back(&child);
             }
@@ -167,23 +170,20 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
             return maxH;
         } else {
             float cy = y;
-            for (const auto* child : visible) {
-                float h = renderNode(canvas, session, *child, x, cy, maxW, baseDepth,
-                                     enclosingForm, collectHits, isTopScreen, insideExplicitBranch);
-                if (h > 0.0f) cy += h + gap;
-            }
+            cy = renderColumn(canvas, session, visible, x, cy, maxW, baseDepth,
+                              enclosingForm, collectHits, isTopScreen, insideExplicitBranch, gap);
             return std::max(0.0f, cy - y - gap);
         }
     }
 
     // --- Carousel: one slide at a time on the top screen, arrows and dots on the touchscreen ---
     if (t == "Carousel") {
-        const openui::Value* slides = node.getProp("slides");
-        if (!slides || !slides->isArray() || !slides->arrVal || slides->arrVal->empty()) return 0.0f;
-        size_t count = slides->arrVal->size();
+        const openui::Array* slides = node.getPropArray("slides");
+        if (!slides || slides->empty()) return 0.0f;
+        size_t count = slides->size();
         size_t idx = resolveCarouselIndex(node);
-        const openui::Value& slide = (*slides->arrVal)[idx];
-        std::string key = "carousel:" + c.statementId;
+        const openui::Value& slide = (*slides)[idx];
+        std::string key = carouselStateKey(node);
         bool sunk = (node.getPropString("variant") == "sunk");
 
         if (isTopScreen) {
@@ -191,18 +191,10 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
             float innerW = maxW - pad * 2.0f;
             float slideH = measureNodeHeight(canvas, session, slide, innerW, enclosingForm, true, false);
             float h = slideH + pad * 2.0f + dotsH;
-            canvas.drawRoundedRect(x, y, maxW, h, 6.0f, sunk ? theme_.bgTop : theme_.surface, baseDepth);
-            canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+            drawPanel(canvas, x, y, maxW, h, 6.0f, sunk ? theme_.bgTop : theme_.surface, theme_.border, baseDepth);
             renderNode(canvas, session, slide, x + pad, y + pad, innerW, baseDepth + 0.5f,
                        enclosingForm, false, true, false);
-            float dy = y + h - dotsH * 0.5f - 2.0f;
-            float dotsW = static_cast<float>(count) * 10.0f;
-            float dx = x + (maxW - dotsW) * 0.5f + 5.0f;
-            for (size_t i = 0; i < count; ++i) {
-                bool on = (i == idx);
-                canvas.drawCircle(dx + static_cast<float>(i) * 10.0f, dy, on ? 3.0f : 2.0f,
-                                  on ? theme_.info : theme_.border, baseDepth + 0.5f);
-            }
+            drawCarouselDots(canvas, theme_, x, y + h - dotsH * 0.5f - 2.0f, maxW, count, idx, baseDepth + 0.5f);
             return h;
         }
 
@@ -231,12 +223,7 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
         std::string pos = "Slide " + std::to_string(idx + 1) + " of " + std::to_string(count);
         float pw = canvas.measureTextWidth(pos, 0.40f);
         canvas.drawText(x + (maxW - pw) * 0.5f, y + 2.0f, 0.40f, theme_.textSecondary, pos, baseDepth);
-        float dotsW = static_cast<float>(count) * 10.0f;
-        float dx = x + (maxW - dotsW) * 0.5f + 5.0f;
-        for (size_t i = 0; i < count; ++i) {
-            bool on = (i == idx);
-            canvas.drawCircle(dx + static_cast<float>(i) * 10.0f, y + 18.0f, on ? 3.0f : 2.0f, on ? theme_.info : theme_.border, baseDepth);
-        }
+        drawCarouselDots(canvas, theme_, x, y + 18.0f, maxW, count, idx, baseDepth);
         float cy = y + h;
         if (hasContentForScreen(slide, session, false, false)) {
             cy += 6.0f;
@@ -252,9 +239,9 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
 
     // --- CardGrid: card block items in rows of equal height; their controls listed on the touchscreen ---
     if (t == "CardGrid") {
-        const openui::Value* items = node.getProp("items");
-        if (!items || !items->isArray() || !items->arrVal || items->arrVal->empty()) return 0.0f;
-        const auto& list = *items->arrVal;
+        const openui::Array* items = node.getPropArray("items");
+        if (!items || items->empty()) return 0.0f;
+        const auto& list = *items;
         float gap = static_cast<float>(node.getPropNumber("gap", 6.0));
         float cy = y;
         if (!isTopScreen) {
@@ -287,21 +274,21 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
         std::string title = node.getPropString("title");
         std::string subtitle = node.getPropString("subtitle");
         std::string variant = node.getPropString("variant", "default");
-        const openui::Value* ch = node.getProp("children");
+        const openui::Array* ch = node.getPropArray("children");
         bool clear = (variant == "clear");
         float cardDepth = (variant == "elevated") ? theme_.depthElevated : baseDepth;
         float pad = clear ? 0.0f : 7.0f;
         float innerW = maxW - pad * 2.0f;
 
         std::vector<const openui::Value*> visible;
-        if (ch && ch->isArray() && ch->arrVal) {
-            for (const auto& child : *ch->arrVal) {
+        if (ch) {
+            for (const auto& child : *ch) {
                 if (hasContentForScreen(child, session, isTopScreen, insideExplicitBranch)) {
                     visible.push_back(&child);
                 }
             }
         }
-        if (visible.empty() && !insideExplicitBranch && routingMode_ == RoutingMode::SmartDualScreen) return 0.0f;
+        if (visible.empty() && !insideExplicitBranch) return 0.0f;
 
         auto titleLines = title.empty() ? std::vector<std::string>{} : wrapText(canvas, title, 0.50f, innerW);
         auto subLines = subtitle.empty() ? std::vector<std::string>{} : wrapText(canvas, subtitle, 0.38f, innerW);
@@ -321,41 +308,31 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
             Color bg = (variant == "accent") ? Color{30, 44, 72, 255}
                      : (variant == "sunk") ? theme_.bgTop : theme_.surface;
             Color brd = (variant == "accent") ? theme_.primary : theme_.border;
-            canvas.drawRoundedRect(x, y, maxW, totalH, 5.0f, bg, cardDepth);
-            canvas.drawRectOutline(x, y, maxW, totalH, 1.0f, brd, cardDepth);
+            drawPanel(canvas, x, y, maxW, totalH, 5.0f, bg, brd, cardDepth);
         }
 
         float cy = y + pad;
-        for (const auto& tl : titleLines) {
-            canvas.drawText(x + pad, cy, 0.50f, theme_.textPrimary, tl, cardDepth + 0.5f);
-            cy += titleLh;
-        }
-        for (const auto& sl : subLines) {
-            canvas.drawText(x + pad, cy, 0.38f, theme_.textSecondary, sl, cardDepth + 0.5f);
-            cy += subLh;
-        }
+        cy = drawLines(canvas, titleLines, x + pad, cy, 0.50f, theme_.textPrimary, titleLh, cardDepth + 0.5f);
+        cy = drawLines(canvas, subLines, x + pad, cy, 0.38f, theme_.textSecondary, subLh, cardDepth + 0.5f);
         if (headH > 0.0f) cy += 4.0f;
-        for (const auto* child : visible) {
-            float h = renderNode(canvas, session, *child, x + pad, cy, innerW,
-                                 cardDepth + 0.5f, enclosingForm, collectHits, isTopScreen, insideExplicitBranch);
-            if (h > 0.0f) cy += h + 6.0f;
-        }
+        cy = renderColumn(canvas, session, visible, x + pad, cy, innerW, cardDepth + 0.5f,
+                          enclosingForm, collectHits, isTopScreen, insideExplicitBranch, 6.0f);
         return std::max(totalH, (cy - y) + pad);
     }
 
     // --- ListBlock ---
     if (t == "ListBlock") {
         std::string title = node.getPropString("title");
-        const openui::Value* items = node.getProp("items");
+        const openui::Array* items = node.getPropArray("items");
         float cy = y;
         if (!title.empty()) {
             canvas.drawText(x, cy, 0.44f, theme_.textSecondary, title, baseDepth);
             cy += 15.0f;
         }
         bool numbered = node.getPropBool("numbered");
-        if (items && items->isArray() && items->arrVal) {
+        if (items) {
             int num = 0;
-            for (const auto& item : *items->arrVal) {
+            for (const auto& item : *items) {
                 const openui::Value* drawn = &item;
                 openui::Value prefixed;
                 if (numbered && item.isComponent() && item.compVal && item.compVal->type == "ListItem") {
@@ -391,18 +368,11 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
                   static_cast<float>(sLines.size()) * slh;
         h = std::max(24.0f, h);
 
-        canvas.drawRoundedRect(x, y, maxW, h, 4.0f, theme_.surface, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+        drawPanel(canvas, x, y, maxW, h, 4.0f, theme_.surface, theme_.border, baseDepth);
 
         float cy = y + 5.0f;
-        for (const auto& l : tLines) {
-            canvas.drawText(x + 7.0f, cy, 0.42f, theme_.textPrimary, l, baseDepth + 0.5f);
-            cy += tlh;
-        }
-        for (const auto& l : sLines) {
-            canvas.drawText(x + 7.0f, cy, 0.36f, theme_.textMuted, l, baseDepth);
-            cy += slh;
-        }
+        cy = drawLines(canvas, tLines, x + 7.0f, cy, 0.42f, theme_.textPrimary, tlh, baseDepth + 0.5f);
+        cy = drawLines(canvas, sLines, x + 7.0f, cy, 0.36f, theme_.textMuted, slh, baseDepth);
         if (trailing && !trailing->isNull()) {
             if (trailing->isComponent()) {
                 renderNode(canvas, session, *trailing, x + maxW - 68.0f, y + 4.0f, 64.0f,
@@ -427,19 +397,16 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
 
     // --- Tabs / TabItem (Smart Dual-Screen Split: Tab Bar on Bottom, Display Content on Top!) ---
     if (t == "Tabs") {
-        const openui::Value* items = node.getProp("items");
+        const openui::Array* items = node.getPropArray("items");
         const openui::Value* activeProp = node.getProp("activeTab");
-        if (!items || !items->isArray() || !items->arrVal || items->arrVal->empty()) return 0.0f;
+        if (!items || items->empty()) return 0.0f;
 
-        std::string tabId = c.statementId.empty() ? "tabs" : c.statementId;
+        std::string tabId = tabStateKey(node);
         std::string activeVal = resolveActiveTab(node, session);
-        std::string bindName;
-        if (activeProp && activeProp->isBinding() && activeProp->bindVal) {
-            bindName = activeProp->bindVal->stateName;
-        }
+        std::string bindName = bindingName(activeProp);
 
         const openui::Value* activeContent = nullptr;
-        for (const auto& ti : *items->arrVal) {
+        for (const auto& ti : *items) {
             if (ti.getPropString("value") == activeVal) {
                 activeContent = ti.getProp("content");
                 break;
@@ -447,13 +414,13 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
         }
 
         float cy = y;
-        // Draw interactive tab strip on Bottom Screen (or both in Mirror/Explicit mode)
-        bool showTabBar = (!isTopScreen || routingMode_ == RoutingMode::Mirror || insideExplicitBranch);
+        // Draw interactive tab strip on Bottom Screen (or both inside an explicit DualScreen branch)
+        bool showTabBar = (!isTopScreen || insideExplicitBranch);
         if (showTabBar) {
-            float tabW = maxW / static_cast<float>(items->arrVal->size());
+            float tabW = maxW / static_cast<float>(items->size());
             float tabH = 24.0f;
-            for (size_t i = 0; i < items->arrVal->size(); ++i) {
-                const auto& ti = (*items->arrVal)[i];
+            for (size_t i = 0; i < items->size(); ++i) {
+                const auto& ti = (*items)[i];
                 std::string tv = ti.getPropString("value");
                 std::string tl = ti.getPropString("label", tv);
                 bool active = (tv == activeVal);
@@ -478,34 +445,30 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
         }
 
         if (activeContent && activeContent->isArray() && activeContent->arrVal) {
-            for (const auto& child : *activeContent->arrVal) {
-                float h = renderNode(canvas, session, child, x, cy, maxW, baseDepth,
-                                     enclosingForm, collectHits, isTopScreen, insideExplicitBranch);
-                if (h > 0.0f) cy += h + 6.0f;
-            }
+            cy = renderColumn(canvas, session, *activeContent->arrVal, x, cy, maxW, baseDepth,
+                              enclosingForm, collectHits, isTopScreen, insideExplicitBranch, 6.0f);
         }
         return cy - y;
     }
 
     // --- Accordion (headers on the touchscreen, the open section's content on the top screen) ---
     if (t == "Accordion") {
-        const openui::Value* items = node.getProp("items");
-        if (!items || !items->isArray() || !items->arrVal || items->arrVal->empty()) return 0.0f;
-        std::string accId = c.statementId.empty() ? "tabs" : c.statementId; // same key resolveActiveTab reads
+        const openui::Array* items = node.getPropArray("items");
+        if (!items || items->empty()) return 0.0f;
+        std::string accId = tabStateKey(node); // the key resolveActiveTab reads
         std::string openVal = resolveActiveTab(node, session); // "__none__" once every section is closed
-        bool showHeaders = (!isTopScreen || routingMode_ == RoutingMode::Mirror || insideExplicitBranch);
+        bool showHeaders = (!isTopScreen || insideExplicitBranch);
 
         float cy = y;
-        for (const auto& item : *items->arrVal) {
+        for (const auto& item : *items) {
             std::string tv = item.getPropString("value");
             std::string tl = item.getPropString("label", tv);
             bool open = (tv == openVal);
-            const openui::Value* content = item.getProp("content");
+            const openui::Array* content = item.getPropArray("content");
 
             if (showHeaders) {
                 float hh = 22.0f;
-                canvas.drawRoundedRect(x, cy, maxW, hh, 4.0f, open ? theme_.surfaceAlt : theme_.surface, baseDepth);
-                canvas.drawRectOutline(x, cy, maxW, hh, 1.0f, open ? theme_.primary : theme_.border, baseDepth);
+                drawPanel(canvas, x, cy, maxW, hh, 4.0f, open ? theme_.surfaceAlt : theme_.surface, open ? theme_.primary : theme_.border, baseDepth);
                 float chx = x + 10.0f, chy = cy + hh * 0.5f;
                 if (open) {
                     canvas.drawTriangle(chx - 4.0f, chy - 2.0f, chx + 4.0f, chy - 2.0f, chx, chy + 3.0f, theme_.textPrimary, baseDepth + 0.5f);
@@ -526,17 +489,14 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
                 cy += hh + 3.0f;
             }
 
-            if (open && content && content->isArray() && content->arrVal) {
+            if (open && content) {
                 float indent = showHeaders ? 6.0f : 0.0f;
                 if (!showHeaders) {
                     canvas.drawText(x, cy, 0.40f, theme_.textSecondary, truncateText(canvas, tl, 0.40f, maxW), baseDepth);
                     cy += canvas.measureTextHeight(0.40f) + 4.0f;
                 }
-                for (const auto& child : *content->arrVal) {
-                    float h = renderNode(canvas, session, child, x + indent, cy, maxW - indent, baseDepth,
-                                         enclosingForm, collectHits, isTopScreen, insideExplicitBranch);
-                    if (h > 0.0f) cy += h + 6.0f;
-                }
+                cy = renderColumn(canvas, session, *content, x + indent, cy, maxW - indent, baseDepth,
+                                  enclosingForm, collectHits, isTopScreen, insideExplicitBranch, 6.0f);
             }
         }
         return cy - y;

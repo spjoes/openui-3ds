@@ -10,6 +10,22 @@ namespace openui3ds {
 
 using namespace detail;
 
+namespace {
+// A Slider widget's range and value, from the extraData the Slider renderer stored
+struct SliderRange {
+    double minV, maxV, step, cur;
+};
+SliderRange sliderRange(const InteractiveWidget& w) {
+    SliderRange s;
+    s.minV = numberField(w.extraData, "min", 0.0);
+    s.maxV = numberField(w.extraData, "max", 100.0);
+    s.step = numberField(w.extraData, "step", 5.0);
+    if (s.step <= 0.0) s.step = 1.0;
+    s.cur = numberField(w.extraData, "current", s.minV);
+    return s;
+}
+} // namespace
+
 void Renderer::handleInput(const InputState& input, openui::Session& session, Canvas& canvas) {
     float topViewH = TOP_SCREEN_H - HEADER_H - 8.0f;
     float botViewH = BOTTOM_SCREEN_H - HEADER_H - DOCK_H - 8.0f;
@@ -41,16 +57,11 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
         // Left/Right adjusts focused Slider
         if (fw.kind == InteractiveWidget::Kind::Slider &&
             ((input.keysDown & InputState::BTN_LEFT) || (input.keysDown & InputState::BTN_RIGHT))) {
-            double minV = fw.extraData.getField("min") ? fw.extraData.getField("min")->toNumber() : 0.0;
-            double maxV = fw.extraData.getField("max") ? fw.extraData.getField("max")->toNumber() : 100.0;
-            double step = fw.extraData.getField("step") ? fw.extraData.getField("step")->toNumber() : 5.0;
-            if (step <= 0.0) step = 1.0;
-            double cur = fw.extraData.getField("current") ? fw.extraData.getField("current")->toNumber() : minV;
-            if (input.keysDown & InputState::BTN_LEFT) cur -= step;
-            if (input.keysDown & InputState::BTN_RIGHT) cur += step;
-            cur = std::clamp(cur, minV, maxV);
-            if (!fw.bindingState.empty()) session.setState(fw.bindingState, openui::Value::makeNumber(cur));
-            if (!fw.fieldName.empty()) session.setFormField(fw.formName, fw.fieldName, openui::Value::makeNumber(cur), "slider");
+            SliderRange s = sliderRange(fw);
+            double cur = s.cur;
+            if (input.keysDown & InputState::BTN_LEFT) cur -= s.step;
+            if (input.keysDown & InputState::BTN_RIGHT) cur += s.step;
+            commitField(session, fw, openui::Value::makeNumber(std::clamp(cur, s.minV, s.maxV)), "slider");
         }
 
         if (input.keysDown & InputState::BTN_A) {
@@ -88,8 +99,7 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
         touchDragging_ = false;
         if (touchTotalMove_ <= 8.0f) {
             // 1. Check bottom header mode toggle pill
-            Rect modePill{BOTTOM_SCREEN_W - 88.0f, 2.0f, 82.0f, 16.0f};
-            if (modePill.contains(input.touchX, input.touchY)) {
+            if (MODE_PILL.contains(input.touchX, input.touchY)) {
                 cycleBottomMode();
                 return;
             }
@@ -118,12 +128,7 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
 void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& session, Canvas& canvas, float touchX) {
     switch (w.kind) {
         case InteractiveWidget::Kind::DockButton: {
-            DockAction act = static_cast<DockAction>(static_cast<int>(w.extraData.toNumber()));
-            if (act == DockAction::ToggleInspector) {
-                cycleBottomMode();
-            } else if (dockCallback_) {
-                dockCallback_(act);
-            }
+            if (dockCallback_) dockCallback_(static_cast<DockAction>(static_cast<int>(w.extraData.toNumber())));
             break;
         }
         case InteractiveWidget::Kind::Button:
@@ -132,31 +137,22 @@ void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& sessi
                 session.dispatchAction(w.actions, w.formName);
             } else {
                 openui::ActionList defAct;
-                defAct.actions.push_back({"ToAssistant", {openui::Value::makeString(w.label)}, {}});
+                defAct.actions.push_back({"ToAssistant", {openui::Value::makeString(w.label)}});
                 session.dispatchAction(defAct, w.formName);
             }
             break;
         }
         case InteractiveWidget::Kind::Input: {
-            std::string cur = w.bindingState.empty()
-                              ? session.getFormField(w.formName, w.fieldName).toDisplayString()
-                              : session.getState(w.bindingState).toDisplayString();
+            std::string cur = readField(session, w).toDisplayString();
             std::string entered;
             if (canvas.openKeyboard(w.label.empty() ? w.fieldName : w.label, cur, entered)) {
-                if (!w.bindingState.empty()) {
-                    session.setState(w.bindingState, openui::Value::makeString(entered));
-                }
-                if (!w.fieldName.empty()) {
-                    session.setFormField(w.formName, w.fieldName, openui::Value::makeString(entered), "input", w.rules);
-                }
+                commitField(session, w, openui::Value::makeString(entered), "input");
             }
             break;
         }
         case InteractiveWidget::Kind::Select: {
             if (!w.extraData.isArray() || !w.extraData.arrVal || w.extraData.arrVal->empty()) break;
-            std::string cur = w.bindingState.empty()
-                              ? session.getFormField(w.formName, w.fieldName).toDisplayString()
-                              : session.getState(w.bindingState).toDisplayString();
+            std::string cur = readField(session, w).toDisplayString();
             const auto& items = *w.extraData.arrVal;
             size_t nextIdx = 0;
             for (size_t i = 0; i < items.size(); ++i) {
@@ -165,53 +161,30 @@ void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& sessi
                     break;
                 }
             }
-            std::string nextVal = items[nextIdx].getPropString("value");
-            if (!w.bindingState.empty()) {
-                session.setState(w.bindingState, openui::Value::makeString(nextVal));
-            }
-            if (!w.fieldName.empty()) {
-                session.setFormField(w.formName, w.fieldName, openui::Value::makeString(nextVal), "select", w.rules);
-            }
+            commitField(session, w, openui::Value::makeString(items[nextIdx].getPropString("value")), "select");
             break;
         }
         case InteractiveWidget::Kind::Radio: {
-            openui::Value v = openui::Value::makeString(w.extraData.toDisplayString());
-            if (!w.bindingState.empty()) session.setState(w.bindingState, v);
-            if (!w.fieldName.empty()) session.setFormField(w.formName, w.fieldName, v, "radio", w.rules);
+            commitField(session, w, openui::Value::makeString(w.extraData.toDisplayString()), "radio");
             break;
         }
         case InteractiveWidget::Kind::Switch: {
-            bool cur = w.extraData.isBool() ? w.extraData.boolVal
-                       : w.bindingState.empty()
-                       ? session.getFormField(w.formName, w.fieldName).toBoolean()
-                       : session.getState(w.bindingState).toBoolean();
-            bool next = !cur;
-            if (!w.bindingState.empty()) {
-                session.setState(w.bindingState, openui::Value::makeBool(next));
-            }
-            if (!w.fieldName.empty()) {
-                session.setFormField(w.formName, w.fieldName, openui::Value::makeBool(next), "switch");
-            }
+            bool cur = w.extraData.isBool() ? w.extraData.boolVal : readField(session, w).toBoolean();
+            commitField(session, w, openui::Value::makeBool(!cur), "switch");
             break;
         }
         case InteractiveWidget::Kind::Slider: {
-            double minV = w.extraData.getField("min") ? w.extraData.getField("min")->toNumber() : 0.0;
-            double maxV = w.extraData.getField("max") ? w.extraData.getField("max")->toNumber() : 100.0;
-            double step = w.extraData.getField("step") ? w.extraData.getField("step")->toNumber() : 5.0;
-            if (step <= 0.0) step = 1.0;
-            double next = minV;
+            SliderRange s = sliderRange(w);
+            double next = s.minV;
             if (touchX >= 0.0f && w.bounds.w > 10.0f) {
                 float t = std::clamp((touchX - w.bounds.x) / w.bounds.w, 0.0f, 1.0f);
-                next = minV + t * (maxV - minV);
-                next = std::round(next / step) * step;
+                next = s.minV + t * (s.maxV - s.minV);
+                next = std::round(next / s.step) * s.step;
             } else {
-                double cur = w.extraData.getField("current") ? w.extraData.getField("current")->toNumber() : minV;
-                next = cur + step;
-                if (next > maxV) next = minV;
+                next = s.cur + s.step;
+                if (next > s.maxV) next = s.minV;
             }
-            next = std::clamp(next, minV, maxV);
-            if (!w.bindingState.empty()) session.setState(w.bindingState, openui::Value::makeNumber(next));
-            if (!w.fieldName.empty()) session.setFormField(w.formName, w.fieldName, openui::Value::makeNumber(next), "slider");
+            commitField(session, w, openui::Value::makeNumber(std::clamp(next, s.minV, s.maxV)), "slider");
             break;
         }
         case InteractiveWidget::Kind::DatePicker:
@@ -231,15 +204,12 @@ void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& sessi
             dismissOverlay(session);
             break;
         case InteractiveWidget::Kind::CarouselNav: {
-            int count = static_cast<int>(w.extraData.getField("count") ? w.extraData.getField("count")->toNumber() : 0.0);
-            int delta = static_cast<int>(w.extraData.getField("delta") ? w.extraData.getField("delta")->toNumber() : 0.0);
+            int count = static_cast<int>(numberField(w.extraData, "count", 0.0));
+            int delta = static_cast<int>(numberField(w.extraData, "delta", 0.0));
             if (count <= 0) break;
             auto it = localTabState_.find(w.id);
             int cur = (it == localTabState_.end()) ? 0 : std::atoi(it->second.c_str());
-            const openui::Value* index = w.extraData.getField("index");
-            int next = (delta == 0 && index) ? static_cast<int>(index->toNumber())
-                                             : ((cur + delta) % count + count) % count;
-            localTabState_[w.id] = std::to_string(next);
+            localTabState_[w.id] = std::to_string(((cur + delta) % count + count) % count);
             topScrollY_ = 0.0f;
             break;
         }
@@ -274,7 +244,7 @@ void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& sessi
                 if (rowsV) session.setFormField(w.id, w.id, *rowsV, "EditableTable");
                 tableEdits_.erase(w.id);
                 openui::ActionList save;
-                save.actions.push_back({"ToAssistant", {openui::Value::makeString("Save Changes")}, {}});
+                save.actions.push_back({"ToAssistant", {openui::Value::makeString("Save Changes")}});
                 session.dispatchAction(save, w.id);
                 break;
             }

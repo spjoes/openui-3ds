@@ -4,32 +4,45 @@
 #include "renderer_internal.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
-#include <sstream>
 
 namespace openui3ds {
 
 using namespace detail;
 
-std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] openui::Session& session, const openui::Value& node,
+namespace {
+// The hit target of a form field: where it is, which form field it edits, the $state it is bound
+// to (from the value prop) and its validation rules
+InteractiveWidget fieldWidget(InteractiveWidget::Kind kind, const Rect& bounds, const std::string& formName,
+                              const std::string& fieldName, const openui::Value* valProp,
+                              const openui::Value* rulesProp) {
+    InteractiveWidget w;
+    w.kind = kind;
+    w.bounds = bounds;
+    w.formName = formName;
+    w.fieldName = fieldName;
+    w.bindingState = bindingName(valProp);
+    if (rulesProp) w.rules = *rulesProp;
+    return w;
+}
+} // namespace
+
+std::optional<float> Renderer::renderFormsNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
         float x, float y, float maxW, float baseDepth,
-        [[maybe_unused]] const std::string& enclosingForm, [[maybe_unused]] bool collectHits,
-        [[maybe_unused]] bool isTopScreen, [[maybe_unused]] bool insideExplicitBranch) {
-    const auto& c = *node.compVal;
-    const std::string& t = c.type;
-    (void)c;
+        const std::string& enclosingForm, bool collectHits,
+        bool isTopScreen, [[maybe_unused]] bool insideExplicitBranch) {
+    const std::string& t = node.compVal->type;
 
     // --- Form ---
     if (t == "Form") {
         std::string formName = node.getPropString("name", "form");
-        const openui::Value* ch = node.getProp("children");
+        const openui::Array* ch = node.getPropArray("children");
         const openui::Value* btns = node.getProp("buttons");
         float cy = y;
-        if (ch && ch->isArray() && ch->arrVal) {
-            for (const auto& child : *ch->arrVal) {
-                cy += renderNode(canvas, session, child, x, cy, maxW, baseDepth, formName, collectHits, isTopScreen, true) + 6.0f;
-            }
+        if (ch) {
+            // Form keeps the gap even after a child that drew nothing
+            cy = renderColumn(canvas, session, *ch, x, cy, maxW, baseDepth, formName, collectHits,
+                              isTopScreen, true, 6.0f, true);
         }
         if (btns && !btns->isNull()) {
             cy += renderNode(canvas, session, *btns, x, cy, maxW, baseDepth, formName, collectHits, isTopScreen, true);
@@ -57,20 +70,18 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
 
     // --- Buttons ---
     if (t == "Buttons") {
-        const openui::Value* btns = node.getProp("buttons");
-        if (!btns || !btns->isArray() || !btns->arrVal || btns->arrVal->empty()) return 0.0f;
+        const openui::Array* btns = node.getPropArray("buttons");
+        if (!btns || btns->empty()) return 0.0f;
         float gap = 6.0f;
         if (node.getPropString("direction") == "column") {
-            float cy = y;
-            for (const auto& b : *btns->arrVal) {
-                cy += renderNode(canvas, session, b, x, cy, maxW, baseDepth, enclosingForm, collectHits, isTopScreen, true) + gap;
-            }
+            float cy = renderColumn(canvas, session, *btns, x, y, maxW, baseDepth, enclosingForm, collectHits,
+                              isTopScreen, true, gap, true);
             return std::max(0.0f, cy - y - gap);
         }
-        float bw = (maxW - gap * static_cast<float>(btns->arrVal->size() - 1)) / static_cast<float>(btns->arrVal->size());
+        float bw = (maxW - gap * static_cast<float>(btns->size() - 1)) / static_cast<float>(btns->size());
         float cx = x;
         float maxH = 0.0f;
-        for (const auto& b : *btns->arrVal) {
+        for (const auto& b : *btns) {
             maxH = std::max(maxH, renderNode(canvas, session, b, cx, y, bw, baseDepth, enclosingForm, collectHits, isTopScreen, true));
             cx += bw + gap;
         }
@@ -136,8 +147,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         auto errIt = session.fieldErrors().find(name);
         bool hasErr = (errIt != session.fieldErrors().end());
 
-        canvas.drawRoundedRect(x, y, maxW, h, 4.0f, {12, 16, 26, 255}, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, hasErr ? theme_.danger : theme_.border, baseDepth);
+        drawPanel(canvas, x, y, maxW, h, 4.0f, {12, 16, 26, 255}, hasErr ? theme_.danger : theme_.border, baseDepth);
         std::string shown = curVal.empty() ? placeholder : curVal;
         Color txtCol = curVal.empty() ? theme_.textMuted : theme_.textPrimary;
         if (rows > 1) { // TextArea: wrap over several lines, the last one cut short with ".."
@@ -153,16 +163,9 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         }
 
         if (collectHits) {
-            InteractiveWidget w;
-            w.kind = InteractiveWidget::Kind::Input;
-            w.bounds = {x, y, maxW, h};
+            InteractiveWidget w = fieldWidget(InteractiveWidget::Kind::Input, {x, y, maxW, h}, enclosingForm, name,
+                                              valProp, rulesProp);
             w.label = placeholder;
-            w.formName = enclosingForm;
-            w.fieldName = name;
-            if (valProp && valProp->isBinding() && valProp->bindVal) {
-                w.bindingState = valProp->bindVal->stateName;
-            }
-            if (rulesProp) w.rules = *rulesProp;
             widgets_.push_back(std::move(w));
         }
 
@@ -180,7 +183,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         const openui::Value* valProp = node.getProp("value");
         const openui::Value* rulesProp = node.getProp("rules");
         openui::Value cur;
-        if (valProp && valProp->isBinding() && valProp->bindVal) cur = session.getState(valProp->bindVal->stateName);
+        if (std::string bound = bindingName(valProp); !bound.empty()) cur = session.getState(bound);
         else if (!name.empty()) cur = session.getFormField(enclosingForm, name);
         if (cur.isNull() && valProp && !valProp->isBinding()) cur = *valProp;
         if (rulesProp && !rulesProp->isNull() && !name.empty()) {
@@ -193,8 +196,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         auto errIt = session.fieldErrors().find(name);
         bool hasErr = (errIt != session.fieldErrors().end());
         float h = 24.0f;
-        canvas.drawRoundedRect(x, y, maxW, h, 4.0f, {12, 16, 26, 255}, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, hasErr ? theme_.danger : theme_.border, baseDepth);
+        drawPanel(canvas, x, y, maxW, h, 4.0f, {12, 16, 26, 255}, hasErr ? theme_.danger : theme_.border, baseDepth);
         // calendar icon
         float ix = x + 6.0f, iy = y + 6.0f;
         canvas.drawRect(ix, iy + 1.0f, 13.0f, 11.0f, theme_.info, baseDepth + 0.3f);
@@ -205,15 +207,10 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
                         truncateText(canvas, shown, 0.42f, maxW - 31.0f), baseDepth + 0.3f);
 
         if (collectHits) {
-            InteractiveWidget w;
-            w.kind = InteractiveWidget::Kind::DatePicker;
-            w.bounds = {x, y, maxW, h};
+            InteractiveWidget w = fieldWidget(InteractiveWidget::Kind::DatePicker, {x, y, maxW, h}, enclosingForm,
+                                              name, valProp, rulesProp);
             w.label = shown;
-            w.formName = enclosingForm;
-            w.fieldName = name;
             w.extraData = openui::Value::makeString(range ? "range" : "single");
-            if (valProp && valProp->isBinding() && valProp->bindVal) w.bindingState = valProp->bindVal->stateName;
-            if (rulesProp) w.rules = *rulesProp;
             widgets_.push_back(std::move(w));
         }
         if (hasErr) {
@@ -241,22 +238,15 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         }
 
         float h = 24.0f;
-        canvas.drawRoundedRect(x, y, maxW, h, 4.0f, theme_.surfaceAlt, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+        drawPanel(canvas, x, y, maxW, h, 4.0f, theme_.surfaceAlt, theme_.border, baseDepth);
         canvas.drawText(x + 6.0f, y + 6.0f, 0.42f, theme_.textPrimary,
                         truncateText(canvas, curLabel, 0.42f, maxW - 24.0f), baseDepth + 0.3f);
         canvas.drawText(x + maxW - 14.0f, y + 6.0f, 0.42f, theme_.info, "v", baseDepth + 0.3f);
 
         if (collectHits && items) {
-            InteractiveWidget w;
-            w.kind = InteractiveWidget::Kind::Select;
-            w.bounds = {x, y, maxW, h};
-            w.formName = enclosingForm;
-            w.fieldName = name;
+            InteractiveWidget w = fieldWidget(InteractiveWidget::Kind::Select, {x, y, maxW, h}, enclosingForm, name,
+                                              valProp, nullptr);
             w.extraData = *items;
-            if (valProp && valProp->isBinding() && valProp->bindVal) {
-                w.bindingState = valProp->bindVal->stateName;
-            }
             widgets_.push_back(std::move(w));
         }
         return h;
@@ -270,8 +260,8 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         bool checkbox = (node.getPropString("style") == "checkbox");
         const openui::Value* valProp = node.getProp("value");
         bool on;
-        if (valProp && valProp->isBinding() && valProp->bindVal) {
-            on = session.getState(valProp->bindVal->stateName).toBoolean();
+        if (std::string bound = bindingName(valProp); !bound.empty()) {
+            on = session.getState(bound).toBoolean();
         } else {
             openui::Value fv = name.empty() ? openui::Value::makeNull() : session.getFormField(enclosingForm, name);
             on = fv.isNull() ? node.getPropBool("defaultValue") : fv.toBoolean();
@@ -282,8 +272,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         auto descLines = desc.empty() ? std::vector<std::string>{} : wrapText(canvas, desc, 0.34f, textW);
         float h = 22.0f + static_cast<float>(descLines.size()) * 11.0f;
         if (checkbox) {
-            canvas.drawRoundedRect(x + 1.0f, y + 3.0f, 14.0f, 14.0f, 3.0f, on ? theme_.primary : theme_.surfaceAlt, baseDepth);
-            canvas.drawRectOutline(x + 1.0f, y + 3.0f, 14.0f, 14.0f, 1.0f, on ? theme_.primary : theme_.border, baseDepth);
+            drawPanel(canvas, x + 1.0f, y + 3.0f, 14.0f, 14.0f, 3.0f, on ? theme_.primary : theme_.surfaceAlt, on ? theme_.primary : theme_.border, baseDepth);
             if (on) {
                 canvas.drawLine(x + 4.0f, y + 10.0f, x + 7.0f, y + 13.5f, 2.0f, theme_.textPrimary, baseDepth + 0.5f);
                 canvas.drawLine(x + 7.0f, y + 13.5f, x + 12.5f, y + 6.0f, 2.0f, theme_.textPrimary, baseDepth + 0.5f);
@@ -295,22 +284,13 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         }
         canvas.drawText(textX, y + 4.0f, 0.42f, theme_.textPrimary, truncateText(canvas, label, 0.42f, textW), baseDepth);
         float dy = y + 19.0f;
-        for (const auto& l : descLines) {
-            canvas.drawText(textX, dy, 0.34f, theme_.textMuted, l, baseDepth);
-            dy += 11.0f;
-        }
+        dy = drawLines(canvas, descLines, textX, dy, 0.34f, theme_.textMuted, 11.0f, baseDepth);
 
         if (collectHits) {
-            InteractiveWidget w;
-            w.kind = InteractiveWidget::Kind::Switch;
-            w.bounds = {x, y, maxW, h};
+            InteractiveWidget w = fieldWidget(InteractiveWidget::Kind::Switch, {x, y, maxW, h}, enclosingForm, name,
+                                              valProp, nullptr);
             w.label = label;
-            w.formName = enclosingForm;
-            w.fieldName = name;
             w.extraData = openui::Value::makeBool(on);
-            if (valProp && valProp->isBinding() && valProp->bindVal) {
-                w.bindingState = valProp->bindVal->stateName;
-            }
             widgets_.push_back(std::move(w));
         }
         return h;
@@ -319,15 +299,15 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
     // --- RadioGroup ---
     if (t == "RadioGroup") {
         std::string name = node.getPropString("name");
-        const openui::Value* items = node.getProp("items");
+        const openui::Array* items = node.getPropArray("items");
         const openui::Value* valProp = node.getProp("value");
         const openui::Value* rulesProp = node.getProp("rules");
         std::string cur = resolveBindingOrValue(session, valProp, enclosingForm, name);
         if (cur.empty()) cur = node.getPropString("defaultValue");
-        if (!items || !items->isArray() || !items->arrVal) return 0.0f;
+        if (!items) return 0.0f;
 
         float cy = y;
-        for (const auto& it : *items->arrVal) {
+        for (const auto& it : *items) {
             std::string value = it.getPropString("value");
             std::string label = it.getPropString("label", value);
             std::string desc = it.getPropString("description");
@@ -340,22 +320,12 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
             canvas.drawText(x + 20.0f, cy + 3.0f, 0.42f, theme_.textPrimary,
                             truncateText(canvas, label, 0.42f, maxW - 24.0f), baseDepth);
             float dy = cy + 17.0f;
-            for (const auto& l : descLines) {
-                canvas.drawText(x + 20.0f, dy, 0.34f, theme_.textMuted, l, baseDepth);
-                dy += 11.0f;
-            }
+            dy = drawLines(canvas, descLines, x + 20.0f, dy, 0.34f, theme_.textMuted, 11.0f, baseDepth);
             if (collectHits) {
-                InteractiveWidget w;
-                w.kind = InteractiveWidget::Kind::Radio;
-                w.bounds = {x, cy, maxW, rowH};
+                InteractiveWidget w = fieldWidget(InteractiveWidget::Kind::Radio, {x, cy, maxW, rowH}, enclosingForm,
+                                                  name, valProp, rulesProp);
                 w.label = label;
-                w.formName = enclosingForm;
-                w.fieldName = name;
                 w.extraData = openui::Value::makeString(value);
-                if (rulesProp) w.rules = *rulesProp;
-                if (valProp && valProp->isBinding() && valProp->bindVal) {
-                    w.bindingState = valProp->bindVal->stateName;
-                }
                 widgets_.push_back(std::move(w));
             }
             cy += rowH + 2.0f;
@@ -385,14 +355,8 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         canvas.drawCircle(x + maxW * frac, ty + 3.0f, 5.5f, theme_.focusRing, baseDepth + 1.0f);
 
         if (collectHits) {
-            InteractiveWidget w;
-            w.kind = InteractiveWidget::Kind::Slider;
-            w.bounds = {x, y, maxW, h};
-            w.formName = enclosingForm;
-            w.fieldName = name;
-            if (valProp && valProp->isBinding() && valProp->bindVal) {
-                w.bindingState = valProp->bindVal->stateName;
-            }
+            InteractiveWidget w = fieldWidget(InteractiveWidget::Kind::Slider, {x, y, maxW, h}, enclosingForm, name,
+                                              valProp, nullptr);
             w.extraData = openui::Value::makeObject({
                 {"min", openui::Value::makeNumber(minV)},
                 {"max", openui::Value::makeNumber(maxV)},
@@ -409,10 +373,10 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         std::string name = node.getPropString("name");
         bool multiple = node.getPropBool("multiple");
         bool cards = (node.getPropString("style") == "cards");
-        const openui::Value* items = node.getProp("items");
+        const openui::Array* items = node.getPropArray("items");
         const openui::Value* rulesProp = node.getProp("rules");
         std::string compType = cards ? "OptionCards" : "Chips";
-        if (!items || !items->isArray() || !items->arrVal) return 0.0f;
+        if (!items) return 0.0f;
 
         // Official selection rules: the stored value, else defaultValue; a string for single, string[] for multiple
         auto toList = [](const openui::Value& v) {
@@ -445,13 +409,8 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
 
         auto addWidget = [&](const openui::Value& it, const Rect& r) {
             if (!collectHits || it.getPropBool("disabled")) return;
-            InteractiveWidget w;
-            w.kind = InteractiveWidget::Kind::Choice;
-            w.bounds = r;
+            InteractiveWidget w = fieldWidget(InteractiveWidget::Kind::Choice, r, enclosingForm, name, nullptr, rulesProp);
             w.label = it.getPropString("label");
-            w.formName = enclosingForm;
-            w.fieldName = name;
-            if (rulesProp) w.rules = *rulesProp;
             w.extraData = openui::Value::makeObject({{"value", openui::Value::makeString(it.getPropString("value"))},
                                                      {"multiple", openui::Value::makeBool(multiple)},
                                                      {"selected", selVal},
@@ -465,7 +424,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
         float cy = y;
         if (!cards) {
             float cx = x, chipH = 22.0f;
-            for (const auto& it : *items->arrVal) {
+            for (const auto& it : *items) {
                 if (!it.isComponent()) continue;
                 std::string label = it.getPropString("label");
                 bool on = isSel(it), disabled = it.getPropBool("disabled");
@@ -485,7 +444,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
             }
             cy += chipH;
         } else {
-            const auto& list = *items->arrVal;
+            const auto& list = *items;
             float gap = 6.0f, cw = (maxW - gap) * 0.5f, innerW = cw - 30.0f;
             auto cardH = [&](const openui::Value& it) {
                 bool top = !it.getPropString("icon").empty() || !it.getPropString("src").empty();
@@ -502,8 +461,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
                     const auto& it = list[i];
                     float cx = x + static_cast<float>(i - r) * (cw + gap);
                     bool on = isSel(it), disabled = it.getPropBool("disabled");
-                    canvas.drawRoundedRect(cx, cy, cw, rowH, 5.0f, on ? Color{30, 44, 72, 255} : theme_.surface, baseDepth);
-                    canvas.drawRectOutline(cx, cy, cw, rowH, on ? 1.5f : 1.0f, on ? theme_.primary : theme_.border, baseDepth);
+                    drawPanel(canvas, cx, cy, cw, rowH, 5.0f, on ? Color{30, 44, 72, 255} : theme_.surface, on ? theme_.primary : theme_.border, baseDepth, on ? 1.5f : 1.0f);
                     // radio dot (single) or checkbox (multiple) in the top-right corner
                     float mx = cx + cw - 14.0f, my = cy + 6.0f;
                     if (multiple) {
@@ -543,9 +501,9 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
     //     on the touchscreen the same grid with tappable cells, plus Reset and Save Changes ---
     if (t == "EditableTable") {
         std::string name = node.getPropString("name", "table");
-        const openui::Value* cols = node.getProp("columns");
-        if (!cols || !cols->isArray() || !cols->arrVal || cols->arrVal->empty()) return 0.0f;
-        const auto& colList = *cols->arrVal;
+        const openui::Array* cols = node.getPropArray("columns");
+        if (!cols || cols->empty()) return 0.0f;
+        const auto& colList = *cols;
         std::vector<std::string> headers;
         std::vector<float> hints;
         for (const auto& col : colList) {

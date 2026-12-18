@@ -50,7 +50,6 @@ struct Token {
     std::string strVal;
     double numVal = 0.0;
     bool boolVal = false;
-    bool validNumber = true;
     size_t start = 0;
     size_t end = 0;
 };

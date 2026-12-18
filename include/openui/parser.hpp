@@ -51,8 +51,4 @@ private:
 // and statements referenced by Query/Mutation args).
 std::string mergeStatements(const std::string& currentSource, const std::string& patchSource);
 
-// Serialize a rendered component tree + optional state defaults back to OpenUI Lang (section 9.2).
-std::string serializeTree(const Value& rootComponent, const LibrarySpec& lib,
-                          const std::vector<std::pair<std::string, Value>>& stateDefaults = {});
-
 } // namespace openui

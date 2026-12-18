@@ -1,6 +1,7 @@
 #include "openui3ds/oauth.hpp"
 #include "openui3ds/open_url.hpp"
 #include "openui3ds/stream_client.hpp"
+#include "openui3ds/version.hpp"
 
 #include "openui/value.hpp"
 
@@ -11,23 +12,16 @@
 #include <cstring>
 #include <ctime>
 #include <curl/curl.h>
-#include <fstream>
 #include <random>
 
 #ifdef __3DS__
 #include <3ds.h>
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
-#else
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #endif
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace openui3ds {
 
@@ -650,6 +644,7 @@ bool ChatGPTOAuth::postTokenRequest(const std::string& formBody, OAuthTokens& ou
     std::string resp;
     curl_slist* hdrs = curl_slist_append(nullptr, "Content-Type: application/x-www-form-urlencoded");
     curl_easy_setopt(curl, CURLOPT_URL, kTokenEndpoint);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, OPENUI3DS_USER_AGENT);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, formBody.c_str());

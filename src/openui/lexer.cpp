@@ -1,4 +1,5 @@
 #include "openui/lexer.hpp"
+#include "openui/value.hpp"
 
 #include <cctype>
 #include <cstdlib>
@@ -369,11 +370,11 @@ std::vector<Token> tokenize(const std::string& input) {
             size_t start = i;
             if (i + 1 < n && input[i + 1] == '\n') i += 2;
             else i++;
-            tokens.push_back({TokenType::Newline, "\n", 0.0, false, true, start, i});
+            tokens.push_back({TokenType::Newline, "\n", 0.0, false, start, i});
             continue;
         }
         if (c == '\n') {
-            tokens.push_back({TokenType::Newline, "\n", 0.0, false, true, i, i + 1});
+            tokens.push_back({TokenType::Newline, "\n", 0.0, false, i, i + 1});
             i++;
             continue;
         }
@@ -398,35 +399,9 @@ std::vector<Token> tokenize(const std::string& input) {
                             case 'b': val.push_back('\b'); break;
                             case 'f': val.push_back('\f'); break;
                             case 'u': {
-                                if (i + 4 <= n) {
-                                    unsigned int cp = 0;
-                                    bool ok = true;
-                                    for (int k = 0; k < 4; ++k) {
-                                        char h = input[i + k];
-                                        cp <<= 4;
-                                        if (h >= '0' && h <= '9') cp |= (h - '0');
-                                        else if (h >= 'a' && h <= 'f') cp |= (h - 'a' + 10);
-                                        else if (h >= 'A' && h <= 'F') cp |= (h - 'A' + 10);
-                                        else { ok = false; break; }
-                                    }
-                                    if (ok) {
-                                        i += 4;
-                                        if (cp < 0x80) {
-                                            val.push_back(static_cast<char>(cp));
-                                        } else if (cp < 0x800) {
-                                            val.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-                                            val.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                                        } else {
-                                            val.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-                                            val.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                                            val.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                                        }
-                                    } else {
-                                        val.push_back('u');
-                                    }
-                                } else {
-                                    val.push_back('u');
-                                }
+                                size_t used = decodeUnicodeEscape(input, i, val);
+                                if (used) i += used;
+                                else val.push_back('u');
                                 break;
                             }
                             default:
@@ -448,7 +423,7 @@ std::vector<Token> tokenize(const std::string& input) {
                 }
             }
             if (i < n && input[i] == quote) i++;
-            tokens.push_back({TokenType::String, std::move(val), 0.0, false, true, start, i});
+            tokens.push_back({TokenType::String, std::move(val), 0.0, false, start, i});
             continue;
         }
 
@@ -456,7 +431,7 @@ std::vector<Token> tokenize(const std::string& input) {
         if (c == '$' && i + 1 < n && isIdentStart(input[i + 1])) {
             size_t start = i++;
             while (i < n && isIdentChar(input[i])) i++;
-            tokens.push_back({TokenType::StateVar, input.substr(start, i - start), 0.0, false, true, start, i});
+            tokens.push_back({TokenType::StateVar, input.substr(start, i - start), 0.0, false, start, i});
             continue;
         }
 
@@ -465,7 +440,7 @@ std::vector<Token> tokenize(const std::string& input) {
             size_t start = i++;
             size_t nameStart = i;
             while (i < n && isIdentChar(input[i])) i++;
-            tokens.push_back({TokenType::FuncName, input.substr(nameStart, i - nameStart), 0.0, false, true, start, i});
+            tokens.push_back({TokenType::FuncName, input.substr(nameStart, i - nameStart), 0.0, false, start, i});
             continue;
         }
 
@@ -491,7 +466,7 @@ std::vector<Token> tokenize(const std::string& input) {
             }
             std::string rawNum = input.substr(start, i - start);
             double d = validNum ? std::strtod(rawNum.c_str(), nullptr) : 0.0;
-            tokens.push_back({TokenType::Number, rawNum, d, false, validNum, start, i});
+            tokens.push_back({TokenType::Number, rawNum, d, false, start, i});
             continue;
         }
 
@@ -501,15 +476,15 @@ std::vector<Token> tokenize(const std::string& input) {
             while (i < n && isIdentChar(input[i])) i++;
             std::string word = input.substr(start, i - start);
             if (word == "true") {
-                tokens.push_back({TokenType::Bool, word, 0.0, true, true, start, i});
+                tokens.push_back({TokenType::Bool, word, 0.0, true, start, i});
             } else if (word == "false") {
-                tokens.push_back({TokenType::Bool, word, 0.0, false, true, start, i});
+                tokens.push_back({TokenType::Bool, word, 0.0, false, start, i});
             } else if (word == "null") {
-                tokens.push_back({TokenType::Null, word, 0.0, false, true, start, i});
+                tokens.push_back({TokenType::Null, word, 0.0, false, start, i});
             } else if (word[0] >= 'A' && word[0] <= 'Z') {
-                tokens.push_back({TokenType::Type, std::move(word), 0.0, false, true, start, i});
+                tokens.push_back({TokenType::Type, std::move(word), 0.0, false, start, i});
             } else {
-                tokens.push_back({TokenType::Ident, std::move(word), 0.0, false, true, start, i});
+                tokens.push_back({TokenType::Ident, std::move(word), 0.0, false, start, i});
             }
             continue;
         }
@@ -518,45 +493,45 @@ std::vector<Token> tokenize(const std::string& input) {
         size_t start = i;
         if (i + 1 < n) {
             char c2 = input[i + 1];
-            if (c == '=' && c2 == '=') { i += 2; tokens.push_back({TokenType::EqEq, "==", 0, false, true, start, i}); continue; }
-            if (c == '!' && c2 == '=') { i += 2; tokens.push_back({TokenType::NotEq, "!=", 0, false, true, start, i}); continue; }
-            if (c == '>' && c2 == '=') { i += 2; tokens.push_back({TokenType::GtEq, ">=", 0, false, true, start, i}); continue; }
-            if (c == '<' && c2 == '=') { i += 2; tokens.push_back({TokenType::LtEq, "<=", 0, false, true, start, i}); continue; }
-            if (c == '&' && c2 == '&') { i += 2; tokens.push_back({TokenType::And, "&&", 0, false, true, start, i}); continue; }
-            if (c == '|' && c2 == '|') { i += 2; tokens.push_back({TokenType::Or, "||", 0, false, true, start, i}); continue; }
+            if (c == '=' && c2 == '=') { i += 2; tokens.push_back({TokenType::EqEq, "==", 0, false, start, i}); continue; }
+            if (c == '!' && c2 == '=') { i += 2; tokens.push_back({TokenType::NotEq, "!=", 0, false, start, i}); continue; }
+            if (c == '>' && c2 == '=') { i += 2; tokens.push_back({TokenType::GtEq, ">=", 0, false, start, i}); continue; }
+            if (c == '<' && c2 == '=') { i += 2; tokens.push_back({TokenType::LtEq, "<=", 0, false, start, i}); continue; }
+            if (c == '&' && c2 == '&') { i += 2; tokens.push_back({TokenType::And, "&&", 0, false, start, i}); continue; }
+            if (c == '|' && c2 == '|') { i += 2; tokens.push_back({TokenType::Or, "||", 0, false, start, i}); continue; }
         }
 
         // Single-character operators and punctuation
         i++;
         switch (c) {
-            case '=': tokens.push_back({TokenType::Equals, "=", 0, false, true, start, i}); break;
-            case '>': tokens.push_back({TokenType::Gt, ">", 0, false, true, start, i}); break;
-            case '<': tokens.push_back({TokenType::Lt, "<", 0, false, true, start, i}); break;
-            case '+': tokens.push_back({TokenType::Plus, "+", 0, false, true, start, i}); break;
-            case '-': tokens.push_back({TokenType::Minus, "-", 0, false, true, start, i}); break;
-            case '*': tokens.push_back({TokenType::Star, "*", 0, false, true, start, i}); break;
-            case '/': tokens.push_back({TokenType::Slash, "/", 0, false, true, start, i}); break;
-            case '%': tokens.push_back({TokenType::Percent, "%", 0, false, true, start, i}); break;
-            case '&': tokens.push_back({TokenType::And, "&&", 0, false, true, start, i}); break;
-            case '|': tokens.push_back({TokenType::Or, "||", 0, false, true, start, i}); break;
-            case '!': tokens.push_back({TokenType::Bang, "!", 0, false, true, start, i}); break;
-            case '?': tokens.push_back({TokenType::Question, "?", 0, false, true, start, i}); break;
-            case ':': tokens.push_back({TokenType::Colon, ":", 0, false, true, start, i}); break;
-            case '.': tokens.push_back({TokenType::Dot, ".", 0, false, true, start, i}); break;
-            case ',': tokens.push_back({TokenType::Comma, ",", 0, false, true, start, i}); break;
-            case '(': tokens.push_back({TokenType::LParen, "(", 0, false, true, start, i}); break;
-            case ')': tokens.push_back({TokenType::RParen, ")", 0, false, true, start, i}); break;
-            case '[': tokens.push_back({TokenType::LBrack, "[", 0, false, true, start, i}); break;
-            case ']': tokens.push_back({TokenType::RBrack, "]", 0, false, true, start, i}); break;
-            case '{': tokens.push_back({TokenType::LBrace, "{", 0, false, true, start, i}); break;
-            case '}': tokens.push_back({TokenType::RBrace, "}", 0, false, true, start, i}); break;
+            case '=': tokens.push_back({TokenType::Equals, "=", 0, false, start, i}); break;
+            case '>': tokens.push_back({TokenType::Gt, ">", 0, false, start, i}); break;
+            case '<': tokens.push_back({TokenType::Lt, "<", 0, false, start, i}); break;
+            case '+': tokens.push_back({TokenType::Plus, "+", 0, false, start, i}); break;
+            case '-': tokens.push_back({TokenType::Minus, "-", 0, false, start, i}); break;
+            case '*': tokens.push_back({TokenType::Star, "*", 0, false, start, i}); break;
+            case '/': tokens.push_back({TokenType::Slash, "/", 0, false, start, i}); break;
+            case '%': tokens.push_back({TokenType::Percent, "%", 0, false, start, i}); break;
+            case '&': tokens.push_back({TokenType::And, "&&", 0, false, start, i}); break;
+            case '|': tokens.push_back({TokenType::Or, "||", 0, false, start, i}); break;
+            case '!': tokens.push_back({TokenType::Bang, "!", 0, false, start, i}); break;
+            case '?': tokens.push_back({TokenType::Question, "?", 0, false, start, i}); break;
+            case ':': tokens.push_back({TokenType::Colon, ":", 0, false, start, i}); break;
+            case '.': tokens.push_back({TokenType::Dot, ".", 0, false, start, i}); break;
+            case ',': tokens.push_back({TokenType::Comma, ",", 0, false, start, i}); break;
+            case '(': tokens.push_back({TokenType::LParen, "(", 0, false, start, i}); break;
+            case ')': tokens.push_back({TokenType::RParen, ")", 0, false, start, i}); break;
+            case '[': tokens.push_back({TokenType::LBrack, "[", 0, false, start, i}); break;
+            case ']': tokens.push_back({TokenType::RBrack, "]", 0, false, start, i}); break;
+            case '{': tokens.push_back({TokenType::LBrace, "{", 0, false, start, i}); break;
+            case '}': tokens.push_back({TokenType::RBrace, "}", 0, false, start, i}); break;
             default:
                 // Unknown characters are silently skipped (spec 1.3: lexing never fails)
                 break;
         }
     }
 
-    tokens.push_back({TokenType::Eof, "", 0.0, false, true, n, n});
+    tokens.push_back({TokenType::Eof, "", 0.0, false, n, n});
     return tokens;
 }
 

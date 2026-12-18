@@ -71,7 +71,6 @@ void HardwareMonitor::update(uint64_t nowMs, float slider3D) {
     hidGyroRead(&gyro);
     snap_.gyroX = static_cast<float>(gyro.x) / 14.375f;
     snap_.gyroY = static_cast<float>(gyro.y) / 14.375f;
-    snap_.gyroZ = static_cast<float>(gyro.z) / 14.375f;
 
     // Smooth low-pass filter on tilt for comfortable holographic parallax
     tiltX_ = tiltX_ * 0.85f + snap_.accelX * 0.15f;
@@ -87,7 +86,6 @@ void HardwareMonitor::update(uint64_t nowMs, float slider3D) {
     snap_.accelZ = 0.95f;
     snap_.gyroX = std::cos(t * 0.7f) * 4.0f;
     snap_.gyroY = -std::sin(t * 0.5f) * 3.0f;
-    snap_.gyroZ = 0.0f;
     tiltX_ = snap_.accelX;
     tiltY_ = snap_.accelY;
 #endif

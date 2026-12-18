@@ -6,38 +6,59 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
-#include <sstream>
 
 namespace openui3ds {
 
 using namespace detail;
 
+namespace {
+// The card every chart sits on, with its title (cut to titleW when titleW > 0) in the top-left corner
+void drawChartFrame(Canvas& canvas, const Theme& theme, float x, float y, float w, float h, const std::string& title,
+                    float depth, float titleW = 0.0f) {
+    drawPanel(canvas, x, y, w, h, 5.0f, theme.surface, theme.border, depth);
+    if (title.empty()) return;
+    canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme.textPrimary,
+                    titleW > 0.0f ? truncateText(canvas, title, 0.42f, titleW) : title, depth + 0.5f);
+}
+
+// series[si].values[i], clamped at 0; 0 when missing
+double seriesValue(const openui::Value& series, size_t si, size_t i) {
+    const openui::Value* vals = (*series.arrVal)[si].getProp("values");
+    if (!vals || !vals->isArray() || !vals->arrVal || i >= vals->arrVal->size()) return 0.0;
+    return std::max(0.0, (*vals->arrVal)[i].toNumber());
+}
+
+// One legend entry: a color swatch, then its text cut to textW
+void drawLegendRow(Canvas& canvas, const Theme& theme, float x, float y, Color color, const std::string& text,
+                   float scale, float textW, float depth) {
+    canvas.drawRect(x, y + 2.0f, 7.0f, 7.0f, color, depth);
+    canvas.drawText(x + 11.0f, y, scale, theme.textPrimary, truncateText(canvas, text, scale, textW), depth);
+}
+} // namespace
+
 std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]] openui::Session& session, const openui::Value& node,
         float x, float y, float maxW, float baseDepth,
         [[maybe_unused]] const std::string& enclosingForm, [[maybe_unused]] bool collectHits,
-        [[maybe_unused]] bool isTopScreen, [[maybe_unused]] bool insideExplicitBranch) {
-    const auto& c = *node.compVal;
-    const std::string& t = c.type;
-    (void)c;
+        bool isTopScreen, [[maybe_unused]] bool insideExplicitBranch) {
+    const std::string& t = node.compVal->type;
 
     // --- BarChart (vertical / horizontal, grouped / stacked; bars float in 3D by height) ---
     if (t == "BarChart") {
         std::string title = node.getPropString("title");
-        const openui::Value* labels = node.getProp("labels");
+        const openui::Array* labels = node.getPropArray("labels");
         const openui::Value* series = node.getProp("series");
         bool stacked = node.getPropBool("stacked");
         bool horizontal = node.getPropBool("horizontal");
-        bool ready = labels && labels->isArray() && labels->arrVal && !labels->arrVal->empty() &&
+        bool ready = labels && !labels->empty() &&
                      series && series->isArray() && series->arrVal && !series->arrVal->empty();
-        size_t nLabels = ready ? labels->arrVal->size() : 0;
+        size_t nLabels = ready ? labels->size() : 0;
         size_t nSeries = ready ? series->arrVal->size() : 0;
         float headH = (title.empty() && nSeries < 2) ? 8.0f : 22.0f;
         float rowH = 15.0f;
         float h = (horizontal && ready) ? headH + rowH * static_cast<float>(nLabels) + 6.0f : 112.0f;
         float cd = isTopScreen ? theme_.depthChart : 0.0f;
 
-        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+        drawPanel(canvas, x, y, maxW, h, 5.0f, theme_.surface, theme_.border, baseDepth);
         float legendX = x + maxW - 6.0f;
         if (ready && nSeries > 1) { // right-aligned legend in the title row
             for (size_t si = nSeries; si-- > 0;) {
@@ -59,11 +80,7 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
             return h;
         }
 
-        auto valueAt = [&](size_t si, size_t i) -> double {
-            const openui::Value* vals = (*series->arrVal)[si].getProp("values");
-            if (!vals || !vals->isArray() || !vals->arrVal || i >= vals->arrVal->size()) return 0.0;
-            return std::max(0.0, (*vals->arrVal)[i].toNumber());
-        };
+        auto valueAt = [&](size_t si, size_t i) { return seriesValue(*series, si, i); };
         double maxVal = 1e-9;
         for (size_t i = 0; i < nLabels; ++i) {
             double sum = 0.0;
@@ -82,7 +99,7 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
             for (size_t i = 0; i < nLabels; ++i) {
                 float ry = y + headH + rowH * static_cast<float>(i);
                 canvas.drawText(x + 7.0f, ry + 2.0f, 0.34f, theme_.textSecondary,
-                                truncateText(canvas, (*labels->arrVal)[i].toDisplayString(), 0.34f, labelW - 4.0f), baseDepth);
+                                truncateText(canvas, (*labels)[i].toDisplayString(), 0.34f, labelW - 4.0f), baseDepth);
                 float bx = plotX;
                 float barH = stacked ? 10.0f : std::max(3.0f, 10.0f / static_cast<float>(nSeries));
                 double total = 0.0;
@@ -125,7 +142,7 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
                 canvas.drawRect(bx, by, std::max(3.0f, barW - 2.0f), bh, theme_.chartColors[si % 6], barDepth);
                 if (stacked) stackTop -= bh;
             }
-            std::string lbl = (*labels->arrVal)[i].toDisplayString();
+            std::string lbl = (*labels)[i].toDisplayString();
             canvas.drawText(gx, plotY + plotH + 4.0f, 0.34f, theme_.textSecondary,
                             truncateText(canvas, lbl, 0.34f, groupW - 2.0f), baseDepth);
         }
@@ -136,27 +153,23 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
     if (t == "LineChart") {
         std::string title = node.getPropString("title");
         const openui::Value* labels = node.getProp("labels");
-        const openui::Value* series = node.getProp("series");
+        const openui::Array* series = node.getPropArray("series");
         float h = 112.0f;
         float cd = isTopScreen ? theme_.depthChart : 0.0f;
 
-        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
-        if (!title.empty()) {
-            canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary, title, baseDepth + 0.5f);
-        }
+        drawChartFrame(canvas, theme_, x, y, maxW, h, title, baseDepth);
 
         if (!labels || !labels->isArray() || !labels->arrVal || labels->arrVal->size() < 2 ||
-            !series || !series->isArray() || !series->arrVal || series->arrVal->empty()) {
+            !series || series->empty()) {
             canvas.drawText(x + 8.0f, y + 48.0f, 0.40f, theme_.textMuted, "Streaming line data...", baseDepth);
             return h;
         }
 
         double maxVal = 1.0;
-        for (const auto& s : *series->arrVal) {
-            const openui::Value* vals = s.getProp("values");
-            if (vals && vals->isArray() && vals->arrVal) {
-                for (const auto& v : *vals->arrVal) maxVal = std::max(maxVal, v.toNumber());
+        for (const auto& s : *series) {
+            const openui::Array* vals = s.getPropArray("values");
+            if (vals) {
+                for (const auto& v : *vals) maxVal = std::max(maxVal, v.toNumber());
             }
         }
 
@@ -171,8 +184,8 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
         }
 
         size_t n = labels->arrVal->size();
-        for (size_t si = 0; si < series->arrVal->size(); ++si) {
-            const openui::Value* vals = (*series->arrVal)[si].getProp("values");
+        for (size_t si = 0; si < series->size(); ++si) {
+            const openui::Value* vals = (*series)[si].getProp("values");
             if (!vals || !vals->isArray() || !vals->arrVal) continue;
             Color col = theme_.chartColors[si % 6];
             float lineDepth = cd + static_cast<float>(si) * 0.6f;
@@ -215,18 +228,18 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
     if (t == "PieChart") {
         std::string title = node.getPropString("title");
         std::string variant = node.getPropString("variant");
-        const openui::Value* slices = node.getProp("slices");
-        size_t nSlices = (slices && slices->isArray() && slices->arrVal) ? slices->arrVal->size() : 0;
+        const openui::Array* slices = node.getPropArray("slices");
+        size_t nSlices = slices ? slices->size() : 0;
         float cd = isTopScreen ? theme_.depthChart : 0.0f;
         float headH = title.empty() ? 8.0f : 22.0f;
 
         double total = 0.0;
-        for (size_t i = 0; i < nSlices; ++i) total += std::max(0.0, (*slices->arrVal)[i].getPropNumber("value", 0.0));
+        for (size_t i = 0; i < nSlices; ++i) total += std::max(0.0, (*slices)[i].getPropNumber("value", 0.0));
         if (total <= 0.0) total = 1.0;
         auto legendText = [&](size_t i, double v) {
             char lbuf[96];
             std::snprintf(lbuf, sizeof(lbuf), "%s (%d%%)",
-                          (*slices->arrVal)[i].getPropString("label").c_str(),
+                          (*slices)[i].getPropString("label").c_str(),
                           static_cast<int>(std::round((v / total) * 100.0)));
             return std::string(lbuf);
         };
@@ -234,32 +247,27 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
         if (variant == "bar") {
             size_t rows = (nSlices + 1) / 2;
             float h = headH + 16.0f + 6.0f + static_cast<float>(rows) * 13.0f + 6.0f;
-            canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
-            canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
-            if (!title.empty()) canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary, title, baseDepth + 0.5f);
+            drawChartFrame(canvas, theme_, x, y, maxW, h, title, baseDepth);
             float bx = x + 8.0f, bw = maxW - 16.0f, by = y + headH;
             for (size_t i = 0; i < nSlices; ++i) {
-                double v = std::max(0.0, (*slices->arrVal)[i].getPropNumber("value", 0.0));
+                double v = std::max(0.0, (*slices)[i].getPropNumber("value", 0.0));
                 float w = static_cast<float>(v / total) * bw;
                 canvas.drawRect(bx, by, w, 14.0f, theme_.chartColors[i % 6], cd);
                 bx += w;
                 float lx = x + 8.0f + (i % 2) * (maxW * 0.5f);
                 float ly = by + 20.0f + static_cast<float>(i / 2) * 13.0f;
-                canvas.drawRect(lx, ly + 2.0f, 7.0f, 7.0f, theme_.chartColors[i % 6], baseDepth + 0.5f);
-                canvas.drawText(lx + 11.0f, ly, 0.34f, theme_.textPrimary,
-                                truncateText(canvas, legendText(i, v), 0.34f, maxW * 0.5f - 24.0f), baseDepth + 0.5f);
+                drawLegendRow(canvas, theme_, lx, ly, theme_.chartColors[i % 6], legendText(i, v), 0.34f,
+                              maxW * 0.5f - 24.0f, baseDepth + 0.5f);
             }
             return h;
         }
 
         if (variant == "radial") { // concentric arcs, longest value sweeps 270 degrees
             float h = std::max(96.0f, headH + static_cast<float>(nSlices) * 14.0f + 6.0f);
-            canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
-            canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
-            if (!title.empty()) canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary, title, baseDepth + 0.5f);
+            drawChartFrame(canvas, theme_, x, y, maxW, h, title, baseDepth);
             if (nSlices == 0) return h;
             double maxV = 1e-9;
-            for (size_t i = 0; i < nSlices; ++i) maxV = std::max(maxV, (*slices->arrVal)[i].getPropNumber("value", 0.0));
+            for (size_t i = 0; i < nSlices; ++i) maxV = std::max(maxV, (*slices)[i].getPropNumber("value", 0.0));
             float cx = x + 48.0f;
             float cy = y + std::max(54.0f, h * 0.5f + 4.0f);
             float outer = 38.0f;
@@ -279,7 +287,7 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
             };
             float legY = y + headH;
             for (size_t i = 0; i < nSlices; ++i) {
-                double v = std::max(0.0, (*slices->arrVal)[i].getPropNumber("value", 0.0));
+                double v = std::max(0.0, (*slices)[i].getPropNumber("value", 0.0));
                 Color col = theme_.chartColors[i % 6];
                 float rOut = outer - static_cast<float>(i) * ring;
                 float rIn = rOut - ring + 2.0f;
@@ -289,20 +297,15 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
                 if (sweep > 0.01f) arc(rIn, rOut, start, start + sweep, col, cd + static_cast<float>(i) * 0.3f);
                 char vbuf[96];
                 std::snprintf(vbuf, sizeof(vbuf), "%s (%g)",
-                              (*slices->arrVal)[i].getPropString("label").c_str(), v);
-                float lx = x + 98.0f;
-                canvas.drawRect(lx, legY + 2.0f, 7.0f, 7.0f, col, baseDepth + 0.5f);
-                canvas.drawText(lx + 11.0f, legY, 0.38f, theme_.textPrimary,
-                                truncateText(canvas, vbuf, 0.38f, maxW - 114.0f), baseDepth + 0.5f);
+                              (*slices)[i].getPropString("label").c_str(), v);
+                drawLegendRow(canvas, theme_, x + 98.0f, legY, col, vbuf, 0.38f, maxW - 114.0f, baseDepth + 0.5f);
                 legY += 14.0f;
             }
             return h;
         }
 
         float h = std::max(104.0f, headH + static_cast<float>(nSlices) * 14.0f + 6.0f);
-        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
-        if (!title.empty()) canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary, title, baseDepth + 0.5f);
+        drawChartFrame(canvas, theme_, x, y, maxW, h, title, baseDepth);
         if (nSlices == 0) return h;
 
         float cx = x + 48.0f;
@@ -311,15 +314,12 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
         float angle = -PI_F * 0.5f;
         float legY = y + headH;
         for (size_t i = 0; i < nSlices; ++i) {
-            double v = std::max(0.0, (*slices->arrVal)[i].getPropNumber("value", 0.0));
+            double v = std::max(0.0, (*slices)[i].getPropNumber("value", 0.0));
             float span = static_cast<float>(v / total) * 2.0f * PI_F;
             Color col = theme_.chartColors[i % 6];
             canvas.drawPieSlice(cx, cy, r, angle, angle + span, col, cd);
             angle += span;
-            float lx = x + 98.0f;
-            canvas.drawRect(lx, legY + 2.0f, 7.0f, 7.0f, col, baseDepth + 0.5f);
-            canvas.drawText(lx + 11.0f, legY, 0.38f, theme_.textPrimary,
-                            truncateText(canvas, legendText(i, v), 0.38f, maxW - 114.0f), baseDepth + 0.5f);
+            drawLegendRow(canvas, theme_, x + 98.0f, legY, col, legendText(i, v), 0.38f, maxW - 114.0f, baseDepth + 0.5f);
             legY += 14.0f;
         }
         if (variant != "pie") canvas.drawCircle(cx, cy, 13.0f, theme_.surface, cd + 0.3f);
@@ -329,28 +329,19 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
     // --- RadarChart (one spoke per label, one filled polygon per series) ---
     if (t == "RadarChart") {
         std::string title = node.getPropString("title");
-        const openui::Value* labels = node.getProp("labels");
+        const openui::Array* labels = node.getPropArray("labels");
         const openui::Value* series = node.getProp("series");
         float h = 128.0f;
         float cd = isTopScreen ? theme_.depthChart : 0.0f;
-        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
-        if (!title.empty()) {
-            canvas.drawText(x + 7.0f, y + 4.0f, 0.42f, theme_.textPrimary,
-                            truncateText(canvas, title, 0.42f, maxW * 0.6f), baseDepth + 0.5f);
-        }
-        size_t nAxes = (labels && labels->isArray() && labels->arrVal) ? labels->arrVal->size() : 0;
+        drawChartFrame(canvas, theme_, x, y, maxW, h, title, baseDepth, maxW * 0.6f);
+        size_t nAxes = labels ? labels->size() : 0;
         size_t nSeries = (series && series->isArray() && series->arrVal) ? series->arrVal->size() : 0;
         if (nAxes < 3 || nSeries == 0) {
             canvas.drawText(x + 8.0f, y + 52.0f, 0.40f, theme_.textMuted, "Streaming radar data...", baseDepth);
             return h;
         }
 
-        auto valueAt = [&](size_t si, size_t i) -> double {
-            const openui::Value* vals = (*series->arrVal)[si].getProp("values");
-            if (!vals || !vals->isArray() || !vals->arrVal || i >= vals->arrVal->size()) return 0.0;
-            return std::max(0.0, (*vals->arrVal)[i].toNumber());
-        };
+        auto valueAt = [&](size_t si, size_t i) { return seriesValue(*series, si, i); };
         double maxVal = 1e-9;
         for (size_t si = 0; si < nSeries; ++si)
             for (size_t i = 0; i < nAxes; ++i) maxVal = std::max(maxVal, valueAt(si, i));
@@ -377,7 +368,7 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
             auto p = pointAt(i, r);
             canvas.drawLine(cx, cy, p.first, p.second, 1.0f, theme_.border.withAlpha(110), baseDepth);
             auto lp = pointAt(i, r + 7.0f);
-            std::string lbl = truncateText(canvas, (*labels->arrVal)[i].toDisplayString(), 0.32f, maxW * 0.3f);
+            std::string lbl = truncateText(canvas, (*labels)[i].toDisplayString(), 0.32f, maxW * 0.3f);
             float lw = canvas.measureTextWidth(lbl, 0.32f);
             float lh = canvas.measureTextHeight(0.32f);
             float dx = lp.first - cx;
@@ -414,17 +405,16 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
 
     // --- ScatterChart (one color per series; z sizes the dot, and series sit at different 3D depths) ---
     if (t == "ScatterChart") {
-        const openui::Value* sets = node.getProp("datasets");
+        const openui::Array* sets = node.getPropArray("datasets");
         std::string xLabel = node.getPropString("xLabel"), yLabel = node.getPropString("yLabel");
-        size_t nSets = (sets && sets->isArray() && sets->arrVal) ? sets->arrVal->size() : 0;
+        size_t nSets = sets ? sets->size() : 0;
         float h = 124.0f;
         float cd = isTopScreen ? theme_.depthChart : 0.0f;
-        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+        drawPanel(canvas, x, y, maxW, h, 5.0f, theme_.surface, theme_.border, baseDepth);
 
         auto forEachPoint = [&](const std::function<void(size_t, double, double, const openui::Value*)>& fn) {
             for (size_t si = 0; si < nSets; ++si) {
-                const openui::Value* pts = (*sets->arrVal)[si].getProp("points");
+                const openui::Value* pts = (*sets)[si].getProp("points");
                 if (!pts || !pts->isArray() || !pts->arrVal) continue;
                 for (const auto& p : *pts->arrVal) {
                     const openui::Value* px = p.getField("x");
@@ -459,7 +449,7 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
         float headH = 18.0f;
         float legendX = x + maxW - 6.0f;
         for (size_t si = nSets; si-- > 0;) {
-            std::string nm = truncateText(canvas, (*sets->arrVal)[si].getPropString("name"), 0.32f, 70.0f);
+            std::string nm = truncateText(canvas, (*sets)[si].getPropString("name"), 0.32f, 70.0f);
             if (nm.empty()) continue;
             legendX -= canvas.measureTextWidth(nm, 0.32f);
             canvas.drawText(legendX, y + 4.0f, 0.32f, theme_.textSecondary, nm, baseDepth + 0.5f);

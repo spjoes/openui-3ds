@@ -4,6 +4,7 @@
 
 #include "openui/runtime.hpp"
 #include "openui3ds/canvas.hpp"
+#include "openui3ds/renderer.hpp"
 #include "openui3ds/theme.hpp"
 
 #include <functional>
@@ -18,6 +19,8 @@ constexpr float HEADER_H = 20.0f;
 constexpr float DOCK_H   = 22.0f;
 constexpr float PAD      = 8.0f;
 constexpr float PI_F     = 3.14159265358979f;
+// The touchscreen header's view-mode pill: drawn by drawBottomHeader, tapped in handleInput
+constexpr Rect MODE_PILL{BOTTOM_SCREEN_W - 88.0f, 2.0f, 82.0f, 16.0f};
 
 inline bool isInteractiveLeafType(const std::string& t) {
     return t == "Button" || t == "Buttons" || t == "Form" || t == "FormControl" ||
@@ -29,7 +32,7 @@ inline bool isInteractiveLeafType(const std::string& t) {
 std::string describeDateValue(const openui::Value& v);
 
 inline bool isDisplayLeafType(const std::string& t) {
-    return t == "Header" || t == "CardHeader" || t == "Text" || t == "TextContent" ||
+    return t == "Header" || t == "CardHeader" || t == "Text" ||
            t == "Tag" || t == "TagBlock" || t == "Callout" || t == "Metric" ||
            t == "ProgressBar" || t == "CodeBlock" || t == "BarChart" || t == "LineChart" ||
            t == "PieChart" || t == "RadarChart" || t == "Table" || t == "Separator" || t == "Image" ||
@@ -49,6 +52,63 @@ inline void drawText2(Canvas& canvas, float x, float y, float scale, Color color
     if (bold) canvas.drawText(x + 1.0f, y, scale, color, text, depth);
 }
 
+// A rounded fill with a square outline over the same rect (cards, inputs, badges)
+inline void drawPanel(Canvas& canvas, float x, float y, float w, float h, float radius, Color fill,
+                      Color border, float depth, float borderW = 1.0f) {
+    canvas.drawRoundedRect(x, y, w, h, radius, fill, depth);
+    canvas.drawRectOutline(x, y, w, h, borderW, border, depth);
+}
+
+// Draws already-wrapped lines top to bottom, lineH apart. Returns the y below the last line.
+inline float drawLines(Canvas& canvas, const std::vector<std::string>& lines, float x, float y, float scale,
+                       Color color, float lineH, float depth) {
+    for (const auto& l : lines) {
+        canvas.drawText(x, y, scale, color, l, depth);
+        y += lineH;
+    }
+    return y;
+}
+
+// The state variable a `$binding` prop reads and writes, or "" for a literal or missing prop
+inline std::string bindingName(const openui::Value* prop) {
+    return (prop && prop->isBinding() && prop->bindVal) ? prop->bindVal->stateName : std::string();
+}
+
+// localTabState_ keys: the open Tabs tab / Accordion section, and the Carousel slide
+inline std::string tabStateKey(const openui::Value& node) {
+    return (node.compVal && !node.compVal->statementId.empty()) ? node.compVal->statementId : "tabs";
+}
+inline std::string carouselStateKey(const openui::Value& node) {
+    return "carousel:" + (node.compVal ? node.compVal->statementId : std::string());
+}
+
+// A number field of an object Value (widget extraData), or fallback when it's missing
+inline double numberField(const openui::Value& obj, const char* key, double fallback) {
+    const openui::Value* f = obj.getField(key);
+    return f ? f->toNumber() : fallback;
+}
+
+// A field widget's current value: its bound $state if it has one, else its form field
+inline openui::Value readField(const openui::Session& session, const std::string& bindingState,
+                               const std::string& formName, const std::string& fieldName) {
+    return bindingState.empty() ? session.getFormField(formName, fieldName) : session.getState(bindingState);
+}
+inline openui::Value readField(const openui::Session& session, const InteractiveWidget& w) {
+    return readField(session, w.bindingState, w.formName, w.fieldName);
+}
+
+// Stores an edited field value: into its bound $state, if any, and into its form field, if named
+inline void commitField(openui::Session& session, const std::string& bindingState, const std::string& formName,
+                        const std::string& fieldName, const openui::Value& value, const std::string& componentType,
+                        const openui::Value& rules) {
+    if (!bindingState.empty()) session.setState(bindingState, value);
+    if (!fieldName.empty()) session.setFormField(formName, fieldName, value, componentType, rules);
+}
+inline void commitField(openui::Session& session, const InteractiveWidget& w, const openui::Value& value,
+                        const std::string& componentType) {
+    commitField(session, w.bindingState, w.formName, w.fieldName, value, componentType, w.rules);
+}
+
 // Column widths filling totalW: proportional to the width hints, where a hint of 0 means "average"
 std::vector<float> tableColumnWidths(const std::vector<float>& hints, float totalW);
 
@@ -63,31 +123,27 @@ float drawTableGrid(Canvas& canvas, const Theme& theme, float x, float y, const 
                     const std::vector<std::string>& headers, size_t nRows, float rowH, float depth,
                     const std::function<GridCell(size_t row, size_t col)>& cell);
 
-inline std::string resolveBindingOrValue(const openui::Session& session, const openui::Value* prop,
-                                  const std::string& formName, const std::string& fieldName) {
-    if (prop && prop->isBinding() && prop->bindVal) {
-        return session.getState(prop->bindVal->stateName).toDisplayString();
-    }
+// A field's current value: its bound $state, else what its form holds, else the literal prop, else null
+inline openui::Value resolveFieldValue(const openui::Session& session, const openui::Value* prop,
+                                       const std::string& formName, const std::string& fieldName) {
+    if (std::string bound = bindingName(prop); !bound.empty()) return session.getState(bound);
     if (!fieldName.empty()) {
         openui::Value fv = session.getFormField(formName, fieldName);
-        if (!fv.isNull()) return fv.toDisplayString();
+        if (!fv.isNull()) return fv;
     }
-    if (prop && !prop->isNull()) return prop->toDisplayString();
-    return "";
+    if (prop && !prop->isNull()) return *prop;
+    return openui::Value::makeNull();
+}
+
+inline std::string resolveBindingOrValue(const openui::Session& session, const openui::Value* prop,
+                                         const std::string& formName, const std::string& fieldName) {
+    return resolveFieldValue(session, prop, formName, fieldName).toDisplayString();
 }
 
 inline double resolveBindingNumber(const openui::Session& session, const openui::Value* prop,
-                            const std::string& formName, const std::string& fieldName, double fallback) {
-    if (prop && prop->isBinding() && prop->bindVal) {
-        openui::Value v = session.getState(prop->bindVal->stateName);
-        return v.isNull() ? fallback : v.toNumber();
-    }
-    if (!fieldName.empty()) {
-        openui::Value fv = session.getFormField(formName, fieldName);
-        if (!fv.isNull()) return fv.toNumber();
-    }
-    if (prop && !prop->isNull()) return prop->toNumber();
-    return fallback;
+                                   const std::string& formName, const std::string& fieldName, double fallback) {
+    openui::Value v = resolveFieldValue(session, prop, formName, fieldName);
+    return v.isNull() ? fallback : v.toNumber();
 }
 
 // Extract markdown links `[label](https://...)` or `([label](https://...))` from text.
@@ -137,14 +193,28 @@ inline std::string stripAndExtractMarkdownLinks(const std::string& input,
     return out;
 }
 
+// The longest prefix of s that fits in maxW with ".." after it (at least one character), or s
+// itself if it fits. Cuts only between UTF-8 characters. Text gets wider as it gets longer, so
+// the cut is found by binary search.
 inline std::string truncateText(Canvas& canvas, const std::string& s, float scale, float maxW) {
     if (maxW <= 8.0f) return "";
     if (canvas.measureTextWidth(s, scale) <= maxW) return s;
-    std::string out = s;
-    while (out.size() > 1 && canvas.measureTextWidth(out + "..", scale) > maxW) {
-        out.pop_back();
+    auto isCharStart = [&](size_t i) { return (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80; };
+    auto fits = [&](size_t n) { return canvas.measureTextWidth(s.substr(0, n) + "..", scale) <= maxW; };
+    // lo: the answer so far (the first character, kept even if it doesn't fit).
+    // hi: the shortest cut known not to fit (the whole string doesn't).
+    size_t lo = 1, hi = s.size();
+    while (lo < hi && !isCharStart(lo)) ++lo;
+    while (hi - lo > 1) {
+        size_t mid = lo + (hi - lo) / 2; // strictly between lo and hi; move it onto a boundary
+        size_t m = mid;
+        while (m < hi && !isCharStart(m)) ++m;
+        if (m == hi) for (m = mid; m > lo && !isCharStart(m); --m) {}
+        if (m == lo) break; // no character boundary between lo and hi
+        if (fits(m)) lo = m;
+        else hi = m;
     }
-    return out + "..";
+    return s.substr(0, lo) + "..";
 }
 
 // Canvas that measures text but draws nothing. Containers use it to size themselves by

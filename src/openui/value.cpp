@@ -18,14 +18,6 @@ const Value* Value::getField(const std::string& key) const {
     return nullptr;
 }
 
-Value* Value::getFieldMut(const std::string& key) {
-    if (kind != ValueKind::Object || !objVal) return nullptr;
-    for (auto& kv : *objVal) {
-        if (kv.first == key) return &kv.second;
-    }
-    return nullptr;
-}
-
 void Value::setField(const std::string& key, Value val) {
     if (kind != ValueKind::Object) {
         kind = ValueKind::Object;
@@ -40,16 +32,17 @@ void Value::setField(const std::string& key, Value val) {
     objVal->emplace_back(key, std::move(val));
 }
 
-bool Value::hasField(const std::string& key) const {
-    return getField(key) != nullptr;
-}
-
 const Value* Value::getProp(const std::string& key) const {
     if (kind != ValueKind::Component || !compVal) return nullptr;
     for (const auto& kv : compVal->props) {
         if (kv.first == key) return &kv.second;
     }
     return nullptr;
+}
+
+const Array* Value::getPropArray(const std::string& key) const {
+    const Value* v = getProp(key);
+    return (v && v->isArray() && v->arrVal) ? v->arrVal.get() : nullptr;
 }
 
 std::string Value::getPropString(const std::string& key, const std::string& fallback) const {
@@ -232,34 +225,52 @@ bool jsLooseEquals(const Value& a, const Value& b) {
     return false;
 }
 
-bool jsStrictEquals(const Value& a, const Value& b) {
-    if (a.kind != b.kind) return false;
-    switch (a.kind) {
-        case ValueKind::Null:
-        case ValueKind::Unresolved:
-            return true;
-        case ValueKind::Bool:
-            return a.boolVal == b.boolVal;
-        case ValueKind::Number:
-            return a.numVal == b.numVal;
-        case ValueKind::String:
-            return a.strVal == b.strVal;
-        case ValueKind::Array:
-            if (!a.arrVal || !b.arrVal || a.arrVal->size() != b.arrVal->size()) return false;
-            for (size_t i = 0; i < a.arrVal->size(); ++i) {
-                if (!jsStrictEquals((*a.arrVal)[i], (*b.arrVal)[i])) return false;
-            }
-            return true;
-        case ValueKind::Object:
-            if (!a.objVal || !b.objVal || a.objVal->size() != b.objVal->size()) return false;
-            for (const auto& kv : *a.objVal) {
-                const Value* bv = b.getField(kv.first);
-                if (!bv || !jsStrictEquals(kv.second, *bv)) return false;
-            }
-            return true;
-        default:
-            return false;
+static bool parseHex4(const std::string& s, size_t pos, unsigned int& out) {
+    if (pos + 4 > s.size()) return false;
+    out = 0;
+    for (size_t i = pos; i < pos + 4; ++i) {
+        char h = s[i];
+        out <<= 4;
+        if (h >= '0' && h <= '9') out |= static_cast<unsigned int>(h - '0');
+        else if (h >= 'a' && h <= 'f') out |= static_cast<unsigned int>(h - 'a' + 10);
+        else if (h >= 'A' && h <= 'F') out |= static_cast<unsigned int>(h - 'A' + 10);
+        else return false;
     }
+    return true;
+}
+
+size_t decodeUnicodeEscape(const std::string& s, size_t pos, std::string& out) {
+    unsigned int cp = 0;
+    if (!parseHex4(s, pos, cp)) return 0;
+    size_t used = 4;
+    if (cp >= 0xD800 && cp <= 0xDBFF) {
+        unsigned int lo = 0;
+        if (pos + 10 <= s.size() && s[pos + 4] == '\\' && s[pos + 5] == 'u' && parseHex4(s, pos + 6, lo) &&
+            lo >= 0xDC00 && lo <= 0xDFFF) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+            used = 10;
+        } else {
+            cp = 0xFFFD;
+        }
+    } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+        cp = 0xFFFD;
+    }
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+    return used;
 }
 
 std::string escapeJsonString(const std::string& s) {
@@ -289,45 +300,10 @@ std::string escapeJsonString(const std::string& s) {
     return out;
 }
 
+// Plain values serialize the same either way, and toJson always handed components, actions and
+// bindings to toConformanceJson, so the two are one function.
 std::string Value::toJson() const {
-    switch (kind) {
-        case ValueKind::Null:
-        case ValueKind::Unresolved:
-            return "null";
-        case ValueKind::Bool:
-            return boolVal ? "true" : "false";
-        case ValueKind::Number:
-            return jsNumberToString(numVal);
-        case ValueKind::String:
-            return escapeJsonString(strVal);
-        case ValueKind::Array: {
-            std::string out = "[";
-            if (arrVal) {
-                for (size_t i = 0; i < arrVal->size(); ++i) {
-                    if (i > 0) out += ",";
-                    out += (*arrVal)[i].toJson();
-                }
-            }
-            out += "]";
-            return out;
-        }
-        case ValueKind::Object: {
-            std::string out = "{";
-            if (objVal) {
-                for (size_t i = 0; i < objVal->size(); ++i) {
-                    if (i > 0) out += ",";
-                    out += escapeJsonString((*objVal)[i].first) + ":" + (*objVal)[i].second.toJson();
-                }
-            }
-            out += "}";
-            return out;
-        }
-        case ValueKind::Component:
-        case ValueKind::Action:
-        case ValueKind::Binding:
-            return toConformanceJson();
-    }
-    return "null";
+    return toConformanceJson();
 }
 
 std::string Value::toConformanceJson() const {
@@ -500,29 +476,12 @@ private:
                             err_ = "incomplete unicode escape";
                             return false;
                         }
-                        unsigned int cp = 0;
-                        for (int i = 0; i < 4; ++i) {
-                            char h = s_[pos_++];
-                            cp <<= 4;
-                            if (h >= '0' && h <= '9') cp |= (h - '0');
-                            else if (h >= 'a' && h <= 'f') cp |= (h - 'a' + 10);
-                            else if (h >= 'A' && h <= 'F') cp |= (h - 'A' + 10);
-                            else {
-                                err_ = "invalid hex in unicode escape";
-                                return false;
-                            }
+                        size_t used = decodeUnicodeEscape(s_, pos_, out);
+                        if (used == 0) {
+                            err_ = "invalid hex in unicode escape";
+                            return false;
                         }
-                        // Encode UTF-8
-                        if (cp < 0x80) {
-                            out.push_back(static_cast<char>(cp));
-                        } else if (cp < 0x800) {
-                            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-                            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                        } else {
-                            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-                            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-                            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-                        }
+                        pos_ += used;
                         break;
                     }
                     default:

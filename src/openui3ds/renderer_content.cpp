@@ -103,13 +103,11 @@ void Renderer::drawIconBadge(Canvas& canvas, const std::string& icon, const std:
     drawIcon(canvas, icon, category, x + size * 0.5f, y + size * 0.5f, size * 0.62f, fg, depth + 0.3f);
 }
 
-std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]] openui::Session& session, const openui::Value& node,
+std::optional<float> Renderer::renderContentNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
         float x, float y, float maxW, float baseDepth,
-        [[maybe_unused]] const std::string& enclosingForm, [[maybe_unused]] bool collectHits,
-        [[maybe_unused]] bool isTopScreen, [[maybe_unused]] bool insideExplicitBranch) {
-    const auto& c = *node.compVal;
-    const std::string& t = c.type;
-    (void)c;
+        const std::string& enclosingForm, bool collectHits,
+        bool isTopScreen, [[maybe_unused]] bool insideExplicitBranch) {
+    const std::string& t = node.compVal->type;
 
     // --- Image: decoded texture once loaded, a labelled placeholder while loading or on failure ---
     if (t == "Image") {
@@ -133,8 +131,7 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
 
         bool loading = img && img->state == ImageCache::State::Loading;
         float h = std::clamp(maxW * 0.42f, 58.0f, maxH);
-        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surfaceAlt, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+        drawPanel(canvas, x, y, maxW, h, 5.0f, theme_.surfaceAlt, theme_.border, baseDepth);
         float tx = x + 8.0f;
         if (maxW >= 110.0f) {
             float ix = x + 8.0f, iy = y + (h - 46.0f) * 0.5f;
@@ -167,17 +164,11 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
         std::string sub = node.getPropString("subtitle");
         float cy = y;
         float tlh = canvas.measureTextHeight(0.56f) + 2.0f;
-        for (const auto& l : wrapText(canvas, title, 0.56f, maxW)) {
-            canvas.drawText(x, cy, 0.56f, theme_.textPrimary, l, baseDepth + 0.5f);
-            cy += tlh;
-        }
+        cy = drawLines(canvas, wrapText(canvas, title, 0.56f, maxW), x, cy, 0.56f, theme_.textPrimary, tlh, baseDepth + 0.5f);
         if (!sub.empty()) {
             cy += 2.0f;
             float slh = canvas.measureTextHeight(0.40f) + 2.0f;
-            for (const auto& l : wrapText(canvas, sub, 0.40f, maxW)) {
-                canvas.drawText(x, cy, 0.40f, theme_.textSecondary, l, baseDepth);
-                cy += slh;
-            }
+            cy = drawLines(canvas, wrapText(canvas, sub, 0.40f, maxW), x, cy, 0.40f, theme_.textSecondary, slh, baseDepth);
         }
         return std::max(16.0f, cy - y);
     }
@@ -205,8 +196,8 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
                         renderMarkdown(canvas, text, x, y, maxW, baseDepth, sc, col, isTopScreen));
     }
 
-    // --- Text / TextContent ---
-    if (t == "Text" || t == "TextContent") {
+    // --- Text ---
+    if (t == "Text") {
         std::string txt = stripAndExtractMarkdownLinks(node.getPropString("text"),
                                                        isTopScreen ? &extractedLinks_ : nullptr);
         std::string var = node.getPropString("variant", node.getPropString("size"));
@@ -220,10 +211,7 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
         auto lines = wrapText(canvas, txt, sc, maxW);
         float lh = canvas.measureTextHeight(sc) + 2.0f;
         float cy = y;
-        for (const auto& l : lines) {
-            canvas.drawText(x, cy, sc, col, l, baseDepth);
-            cy += lh;
-        }
+        cy = drawLines(canvas, lines, x, cy, sc, col, lh, baseDepth);
         return std::max(lh, cy - y);
     }
 
@@ -233,18 +221,17 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
         Color bg = theme_.tagColor(node.getPropString("color", "gray"));
         float tw = canvas.measureTextWidth(txt, 0.38f) + 12.0f;
         float w = std::min(maxW, tw);
-        canvas.drawRoundedRect(x, y, w, 16.0f, 4.0f, bg.withAlpha(60), baseDepth + 0.5f);
-        canvas.drawRectOutline(x, y, w, 16.0f, 1.0f, bg, baseDepth + 0.5f);
+        drawPanel(canvas, x, y, w, 16.0f, 4.0f, bg.withAlpha(60), bg, baseDepth + 0.5f);
         canvas.drawText(x + 6.0f, y + 3.0f, 0.38f, theme_.textPrimary, truncateText(canvas, txt, 0.38f, w - 10.0f), baseDepth + 0.5f);
         return 18.0f;
     }
 
     // --- TagBlock ---
     if (t == "TagBlock") {
-        const openui::Value* tags = node.getProp("tags");
-        if (!tags || !tags->isArray() || !tags->arrVal) return 0.0f;
+        const openui::Array* tags = node.getPropArray("tags");
+        if (!tags) return 0.0f;
         float cx = x, cy = y;
-        for (const auto& tag : *tags->arrVal) {
+        for (const auto& tag : *tags) {
             std::string txt = tag.getPropString("text");
             float tw = canvas.measureTextWidth(txt, 0.38f) + 14.0f;
             if (cx + tw > x + maxW && cx > x) {
@@ -281,10 +268,7 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
         canvas.drawRect(x, y, 3.5f, h, accent, baseDepth + 0.5f);
 
         float cy = y + 5.0f;
-        for (const auto& l : titleLines) {
-            canvas.drawText(x + 9.0f, cy, 0.44f, accent, l, baseDepth + 0.5f);
-            cy += tlh;
-        }
+        cy = drawLines(canvas, titleLines, x + 9.0f, cy, 0.44f, accent, tlh, baseDepth + 0.5f);
         if (descH > 0.0f) {
             renderMarkdown(canvas, desc, x + 9.0f, cy + 2.0f, innerW, baseDepth + 0.5f, 0.38f,
                            theme_.textSecondary, isTopScreen);
@@ -300,8 +284,7 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
         std::string trend = node.getPropString("trend");
         float d = isTopScreen ? theme_.depthElevated : 0.0f;
         float h = 42.0f;
-        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surfaceAlt, d);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, d);
+        drawPanel(canvas, x, y, maxW, h, 5.0f, theme_.surfaceAlt, theme_.border, d);
         canvas.drawText(x + 6.0f, y + 4.0f, 0.38f, theme_.textSecondary,
                         truncateText(canvas, label, 0.38f, maxW - 12.0f), d + 0.5f);
         canvas.drawText(x + 6.0f, y + 18.0f, 0.60f, theme_.textPrimary,
@@ -346,8 +329,7 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
         std::string l;
         while (std::getline(ss, l) && lines.size() < 8) lines.push_back(l);
         float h = 14.0f + static_cast<float>(lines.size()) * 11.0f;
-        canvas.drawRoundedRect(x, y, maxW, h, 4.0f, {10, 14, 22, 255}, baseDepth);
-        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+        drawPanel(canvas, x, y, maxW, h, 4.0f, {10, 14, 22, 255}, theme_.border, baseDepth);
         if (!lang.empty()) {
             canvas.drawText(x + maxW - canvas.measureTextWidth(lang, 0.34f) - 6.0f, y + 3.0f, 0.34f, theme_.textMuted, lang, baseDepth);
         }
@@ -361,14 +343,14 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
 
     // --- Table / Col ---
     if (t == "Table") {
-        const openui::Value* cols = node.getProp("columns");
-        if (!cols || !cols->isArray() || !cols->arrVal || cols->arrVal->empty()) return 0.0f;
+        const openui::Array* cols = node.getPropArray("columns");
+        if (!cols || cols->empty()) return 0.0f;
         std::vector<std::string> headers;
         size_t nRows = 0;
-        for (const auto& col : *cols->arrVal) {
+        for (const auto& col : *cols) {
             headers.push_back(col.getPropString("label"));
-            const openui::Value* d = col.getProp("data");
-            if (d && d->isArray() && d->arrVal) nRows = std::max(nRows, d->arrVal->size());
+            const openui::Array* d = col.getPropArray("data");
+            if (d) nRows = std::max(nRows, d->size());
         }
         std::string tableTitle = node.getPropString("title");
         float titleH = 0.0f;
@@ -379,7 +361,7 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
         auto colW = tableColumnWidths(std::vector<float>(headers.size(), 0.0f), maxW);
         return titleH + drawTableGrid(canvas, theme_, x, y + titleH, colW, headers, nRows, 16.0f, baseDepth,
                                       [&](size_t ri, size_t ci) {
-            const openui::Value* d = (*cols->arrVal)[ci].getProp("data");
+            const openui::Value* d = (*cols)[ci].getProp("data");
             bool has = d && d->isArray() && d->arrVal && ri < d->arrVal->size();
             return GridCell{has ? (*d->arrVal)[ri].toDisplayString() : "", theme_.textPrimary};
         });
@@ -387,17 +369,17 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
 
     // --- Steps (numbered markers joined by a line, title and details beside each) ---
     if (t == "Steps") {
-        const openui::Value* items = node.getProp("items");
-        if (!items || !items->isArray() || !items->arrVal || items->arrVal->empty()) return 0.0f;
+        const openui::Array* items = node.getPropArray("items");
+        if (!items || items->empty()) return 0.0f;
         float tlh = canvas.measureTextHeight(0.42f) + 2.0f;
         float dlh = canvas.measureTextHeight(0.36f) + 2.0f;
         float numH = canvas.measureTextHeight(0.36f);
         float textX = x + 26.0f;
         float textW = maxW - 28.0f;
         float cy = y;
-        size_t count = items->arrVal->size();
+        size_t count = items->size();
         for (size_t i = 0; i < count; ++i) {
-            const auto& item = (*items->arrVal)[i];
+            const auto& item = (*items)[i];
             std::string title = item.isComponent() ? item.getPropString("title") : item.toDisplayString();
             std::string details = item.isComponent() ? item.getPropString("subtitle") : "";
             auto tLines = wrapText(canvas, title, 0.42f, textW);
@@ -413,14 +395,8 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
             canvas.drawText(x + 9.0f - nw * 0.5f, cy + 9.0f - numH * 0.5f, 0.36f, theme_.textPrimary, num, baseDepth + 0.8f);
 
             float ty = cy + 1.0f;
-            for (const auto& l : tLines) {
-                canvas.drawText(textX, ty, 0.42f, theme_.textPrimary, l, baseDepth + 0.3f);
-                ty += tlh;
-            }
-            for (const auto& l : dLines) {
-                canvas.drawText(textX, ty, 0.36f, theme_.textMuted, l, baseDepth);
-                ty += dlh;
-            }
+            ty = drawLines(canvas, tLines, textX, ty, 0.42f, theme_.textPrimary, tlh, baseDepth + 0.3f);
+            ty = drawLines(canvas, dLines, textX, ty, 0.36f, theme_.textMuted, dlh, baseDepth);
             cy += rowH + 6.0f;
         }
         return std::max(0.0f, cy - y - 6.0f);

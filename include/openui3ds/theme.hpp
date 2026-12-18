@@ -57,11 +57,9 @@ struct Theme {
     };
 
     // Stereoscopic 3D depth levels (multiplied by 3DS slider 0.0..1.0)
-    float depthBg       = -1.5f;
     float depthCard     =  0.5f;
     float depthElevated =  2.0f;
     float depthChart    =  3.5f;
-    float depthFocus    =  4.5f;
 
     Color tagColor(const std::string& name) const {
         if (name == "green" || name == "success") return success;

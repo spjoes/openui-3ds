@@ -123,8 +123,8 @@ static void runUnitTests() {
         }
     });
     ActionList actList;
-    actList.actions.push_back({"Reset", {Value::makeString("$minScore")}, {"$minScore"}});
-    actList.actions.push_back({"ToAssistant", {Value::makeString("Reset done")}, {}});
+    actList.actions.push_back({"Reset", {Value::makeString("$minScore")}});
+    actList.actions.push_back({"ToAssistant", {Value::makeString("Reset done")}});
     assert(sess.dispatchAction(actList));
     assert(gotEvent);
     assert(sess.getState("$minScore").toNumber() == 50.0);
@@ -188,7 +188,7 @@ static void runUnitTests() {
     assert((*qc->arrVal)[1].getPropString("text") == "idle");
 
     ActionList runMut;
-    runMut.actions.push_back({"Run", {Value::makeString("save")}, {"save"}});
+    runMut.actions.push_back({"Run", {Value::makeString("save")}});
     assert(qSess.dispatchAction(runMut));
     qc = qSess.rootTree().getProp("children");
     assert((*qc->arrVal)[1].getPropString("text") == "success");
@@ -210,6 +210,31 @@ static void runUnitTests() {
     assert(pollCount == 3);
     const Value* tc = tSess.rootTree().getProp("children");
     assert(tc && tc->isArray() && (*tc->arrVal)[0].getPropNumber("value") == 83.0);
+
+    // 8. \uXXXX surrogate pairs combine into one code point (4-byte UTF-8), in JSON and in
+    //    OpenUI Lang string literals; an unpaired surrogate becomes U+FFFD
+    Value js;
+    assert(parseJson("\"a\\uD83D\\uDE00b\"", js) && js.strVal == "a\xF0\x9F\x98\x80" "b");
+    assert(parseJson("\"\\u00e9\\u20AC\"", js) && js.strVal == "\xC3\xA9\xE2\x82\xAC");
+    assert(parseJson("\"\\uD83Dx\\uDE00\"", js) && js.strVal == "\xEF\xBF\xBDx\xEF\xBF\xBD");
+    std::vector<Token> toks = tokenize("s = \"\\uD83D\\uDE00!\"");
+    assert(toks.size() >= 3 && toks[2].type == TokenType::String && toks[2].strVal == "\xF0\x9F\x98\x80!");
+    Session uSess(lib);
+    uSess.setProgram("root = Stack([Text(\"\\uD83C\\uDF89 done\")])\n");
+    const Value* uc = uSess.rootTree().getProp("children");
+    assert(uc && uc->isArray() && (*uc->arrVal)[0].getPropString("text") == "\xF0\x9F\x8E\x89 done");
+
+    // 9. The host event log keeps only the most recent events
+    Session eSess(lib);
+    eSess.setProgram("root = Stack([])\n");
+    for (int i = 0; i < 70; ++i) {
+        ActionList say;
+        say.actions.push_back({"ToAssistant", {Value::makeString("msg " + std::to_string(i))}});
+        eSess.dispatchAction(say);
+    }
+    assert(eSess.emittedEvents().size() == Session::MAX_EMITTED_EVENTS);
+    assert(eSess.emittedEvents().back().humanFriendlyMessage == "msg 69");
+    assert(eSess.emittedEvents().front().humanFriendlyMessage == "msg 6");
 
     std::cout << "[Unit Tests] All core unit tests PASSED!\n";
 }

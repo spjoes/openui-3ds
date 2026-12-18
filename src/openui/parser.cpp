@@ -26,13 +26,13 @@ private:
     size_t pos_;
 
     const Token& peek(size_t offset = 0) const {
-        static const Token eofTok{TokenType::Eof, "", 0.0, false, true, 0, 0};
+        static const Token eofTok{};
         if (pos_ + offset >= tokens_.size()) return eofTok;
         return tokens_[pos_ + offset];
     }
 
     const Token& advance() {
-        static const Token eofTok{TokenType::Eof, "", 0.0, false, true, 0, 0};
+        static const Token eofTok{};
         if (pos_ >= tokens_.size()) return eofTok;
         return tokens_[pos_++];
     }
@@ -62,7 +62,7 @@ private:
             return node;
         }
 
-        ExprPtr cond = parseOr();
+        ExprPtr cond = parseBinary();
         if (match(TokenType::Question)) {
             ExprPtr thenBranch = parseTernary();
             ExprPtr elseBranch;
@@ -80,79 +80,26 @@ private:
         return cond;
     }
 
-    ExprPtr parseOr() {
-        ExprPtr left = parseAnd();
-        while (match(TokenType::Or)) {
-            auto node = makeNode(ExprKind::Binary);
-            node->strVal = "||";
-            node->left = std::move(left);
-            node->right = parseAnd();
-            left = std::move(node);
-        }
-        return left;
-    }
-
-    ExprPtr parseAnd() {
-        ExprPtr left = parseEquality();
-        while (match(TokenType::And)) {
-            auto node = makeNode(ExprKind::Binary);
-            node->strVal = "&&";
-            node->left = std::move(left);
-            node->right = parseEquality();
-            left = std::move(node);
-        }
-        return left;
-    }
-
-    ExprPtr parseEquality() {
-        ExprPtr left = parseComparison();
-        while (peek().type == TokenType::EqEq || peek().type == TokenType::NotEq) {
+    // Binary operators, loosest-binding level first. All are left-associative, and each level's
+    // operands are parsed at the next level down (the last level's by parseUnary).
+    ExprPtr parseBinary(size_t level = 0) {
+        static const std::vector<std::vector<TokenType>> levels = {
+            {TokenType::Or},
+            {TokenType::And},
+            {TokenType::EqEq, TokenType::NotEq},
+            {TokenType::Gt, TokenType::Lt, TokenType::GtEq, TokenType::LtEq},
+            {TokenType::Plus, TokenType::Minus},
+            {TokenType::Star, TokenType::Slash, TokenType::Percent},
+        };
+        if (level == levels.size()) return parseUnary();
+        const auto& ops = levels[level];
+        ExprPtr left = parseBinary(level + 1);
+        while (std::find(ops.begin(), ops.end(), peek().type) != ops.end()) {
             std::string op = advance().strVal;
             auto node = makeNode(ExprKind::Binary);
             node->strVal = std::move(op);
             node->left = std::move(left);
-            node->right = parseComparison();
-            left = std::move(node);
-        }
-        return left;
-    }
-
-    ExprPtr parseComparison() {
-        ExprPtr left = parseAdditive();
-        while (peek().type == TokenType::Gt || peek().type == TokenType::Lt ||
-               peek().type == TokenType::GtEq || peek().type == TokenType::LtEq) {
-            std::string op = advance().strVal;
-            auto node = makeNode(ExprKind::Binary);
-            node->strVal = std::move(op);
-            node->left = std::move(left);
-            node->right = parseAdditive();
-            left = std::move(node);
-        }
-        return left;
-    }
-
-    ExprPtr parseAdditive() {
-        ExprPtr left = parseMultiplicative();
-        while (peek().type == TokenType::Plus || peek().type == TokenType::Minus) {
-            std::string op = advance().strVal;
-            auto node = makeNode(ExprKind::Binary);
-            node->strVal = std::move(op);
-            node->left = std::move(left);
-            node->right = parseMultiplicative();
-            left = std::move(node);
-        }
-        return left;
-    }
-
-    ExprPtr parseMultiplicative() {
-        ExprPtr left = parseUnary();
-        while (peek().type == TokenType::Star || peek().type == TokenType::Slash ||
-               peek().type == TokenType::Percent) {
-            std::string op = advance().strVal;
-            auto node = makeNode(ExprKind::Binary);
-            node->strVal = std::move(op);
-            node->left = std::move(left);
-            node->right = parseUnary();
+            node->right = parseBinary(level + 1);
             left = std::move(node);
         }
         return left;
@@ -742,142 +689,6 @@ std::string mergeStatements(const std::string& currentSource, const std::string&
     for (size_t i = 0; i < order.size(); ++i) {
         if (i > 0) os << "\n";
         os << merged[order[i]].rawText;
-    }
-    return os.str();
-}
-
-// ---------------------------------------------------------------------------
-// Tree Serialization (spec/language.md section 9.2)
-// ---------------------------------------------------------------------------
-namespace {
-
-std::string serializeValue(const Value& v, const LibrarySpec& lib,
-                           std::vector<std::string>& emittedStmts, int& counter, bool isRoot);
-
-std::string serializeComponentCall(const ComponentInstance& ci, const LibrarySpec& lib,
-                                   std::vector<std::string>& emittedStmts, int& counter) {
-    const ComponentSchema* schema = lib.findComponent(ci.type);
-    std::vector<std::string> argStrs;
-
-    if (schema) {
-        for (const auto& ps : schema->props) {
-            const Value* pv = nullptr;
-            for (const auto& kv : ci.props) {
-                if (kv.first == ps.name) { pv = &kv.second; break; }
-            }
-            if (!pv || pv->isNull()) {
-                argStrs.push_back("null");
-            } else {
-                argStrs.push_back(serializeValue(*pv, lib, emittedStmts, counter, false));
-            }
-        }
-        // Trim trailing nulls for optional props
-        while (!argStrs.empty() && argStrs.back() == "null") {
-            size_t idx = argStrs.size() - 1;
-            if (idx < schema->props.size() && schema->props[idx].required) break;
-            argStrs.pop_back();
-        }
-    } else {
-        for (const auto& kv : ci.props) {
-            argStrs.push_back(serializeValue(kv.second, lib, emittedStmts, counter, false));
-        }
-    }
-
-    std::string call = ci.type + "(";
-    for (size_t i = 0; i < argStrs.size(); ++i) {
-        if (i > 0) call += ", ";
-        call += argStrs[i];
-    }
-    call += ")";
-    return call;
-}
-
-std::string serializeValue(const Value& v, const LibrarySpec& lib,
-                           std::vector<std::string>& emittedStmts, int& counter, bool isRoot) {
-    switch (v.kind) {
-        case ValueKind::Null:
-        case ValueKind::Unresolved:
-            return "null";
-        case ValueKind::Bool:
-            return v.boolVal ? "true" : "false";
-        case ValueKind::Number:
-            return jsNumberToString(v.numVal);
-        case ValueKind::String:
-            return escapeJsonString(v.strVal);
-        case ValueKind::Binding:
-            return v.bindVal ? v.bindVal->stateName : "null";
-        case ValueKind::Array: {
-            std::string out = "[";
-            if (v.arrVal) {
-                for (size_t i = 0; i < v.arrVal->size(); ++i) {
-                    if (i > 0) out += ", ";
-                    out += serializeValue((*v.arrVal)[i], lib, emittedStmts, counter, false);
-                }
-            }
-            out += "]";
-            return out;
-        }
-        case ValueKind::Object: {
-            std::string out = "{";
-            if (v.objVal) {
-                for (size_t i = 0; i < v.objVal->size(); ++i) {
-                    if (i > 0) out += ", ";
-                    out += (*v.objVal)[i].first + ": " +
-                           serializeValue((*v.objVal)[i].second, lib, emittedStmts, counter, false);
-                }
-            }
-            out += "}";
-            return out;
-        }
-        case ValueKind::Action: {
-            if (!v.actVal || v.actVal->actions.empty()) return "Action([])";
-            auto serOne = [&](const ActionCall& a) {
-                std::string s = "@" + a.name + "(";
-                for (size_t i = 0; i < a.args.size(); ++i) {
-                    if (i > 0) s += ", ";
-                    s += serializeValue(a.args[i], lib, emittedStmts, counter, false);
-                }
-                s += ")";
-                return s;
-            };
-            if (v.actVal->actions.size() == 1) return serOne(v.actVal->actions[0]);
-            std::string out = "Action([";
-            for (size_t i = 0; i < v.actVal->actions.size(); ++i) {
-                if (i > 0) out += ", ";
-                out += serOne(v.actVal->actions[i]);
-            }
-            out += "])";
-            return out;
-        }
-        case ValueKind::Component: {
-            if (!v.compVal) return "null";
-            std::string call = serializeComponentCall(*v.compVal, lib, emittedStmts, counter);
-            if (isRoot) return call;
-            std::string refName = "n" + std::to_string(++counter);
-            emittedStmts.push_back(refName + " = " + call);
-            return refName;
-        }
-    }
-    return "null";
-}
-
-} // namespace
-
-std::string serializeTree(const Value& rootComponent, const LibrarySpec& lib,
-                          const std::vector<std::pair<std::string, Value>>& stateDefaults) {
-    if (!rootComponent.isComponent()) return "";
-    std::vector<std::string> childrenStmts;
-    int counter = 0;
-    std::string rootCall = serializeValue(rootComponent, lib, childrenStmts, counter, true);
-
-    std::ostringstream os;
-    os << "root = " << rootCall;
-    for (const auto& s : childrenStmts) {
-        os << "\n" << s;
-    }
-    for (const auto& kv : stateDefaults) {
-        std::vector<std::string> dummy;
-        os << "\n" << kv.first << " = " << serializeValue(kv.second, lib, dummy, counter, false);
     }
     return os.str();
 }

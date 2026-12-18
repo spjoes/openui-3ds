@@ -280,8 +280,8 @@ public:
                 Value idx = evalExpr(expr->right, false);
                 if (obj.isNull() || idx.isNull()) return Value::makeNull();
                 if (obj.isArray() && obj.arrVal) {
-                    int i = static_cast<int>(idx.toNumber());
-                    if (i < 0 || static_cast<size_t>(i) >= obj.arrVal->size()) return Value::makeNull();
+                    double i = std::trunc(idx.toNumber()); // checked before the cast: NaN fails both
+                    if (!(i >= 0.0 && i < static_cast<double>(obj.arrVal->size()))) return Value::makeNull();
                     return (*obj.arrVal)[static_cast<size_t>(i)];
                 }
                 if (obj.isObject()) {
@@ -346,6 +346,20 @@ private:
 
     void addError(OpenUIError err) {
         if (result_) result_->errors.push_back(std::move(err));
+    }
+
+    // An error against the statement being evaluated
+    void report(const char* source, const char* code, std::string message, std::string component = {},
+                std::string path = {}, std::string hint = {}) {
+        OpenUIError err;
+        err.source = source;
+        err.code = code;
+        err.statementId = currentStmtId_;
+        err.component = std::move(component);
+        err.path = std::move(path);
+        err.message = std::move(message);
+        err.hint = std::move(hint);
+        addError(std::move(err));
     }
 
     void collectRefsInExpr(const ExprPtr& e, std::vector<std::string>& out) const {
@@ -534,13 +548,7 @@ private:
         // Inline Query / Mutation (spec 2.1)
         if (name == "Query" || name == "Mutation") {
             if (valuePos) {
-                OpenUIError err;
-                err.source = "parser";
-                err.code = "inline-reserved";
-                err.statementId = currentStmtId_;
-                err.component = name;
-                err.message = name + " must be a top-level statement, not inline";
-                addError(std::move(err));
+                report("parser", "inline-reserved", name + " must be a top-level statement, not inline", name);
                 return Value::makeUnresolved();
             }
             return Value::makeNull();
@@ -549,21 +557,15 @@ private:
         // Look up component in library
         const ComponentSchema* schema = ctx_.library ? ctx_.library->findComponent(name) : nullptr;
         if (!schema) {
-            OpenUIError err;
-            err.source = "parser";
-            err.code = "unknown-component";
-            err.statementId = currentStmtId_;
-            err.component = name;
-            err.message = "Unknown component " + name;
+            std::string avail;
             if (ctx_.library) {
-                std::string avail = "Available components: ";
+                avail = "Available components: ";
                 for (size_t i = 0; i < ctx_.library->componentOrder.size(); ++i) {
                     if (i > 0) avail += ", ";
                     avail += ctx_.library->componentOrder[i];
                 }
-                err.hint = std::move(avail);
             }
-            addError(std::move(err));
+            report("parser", "unknown-component", "Unknown component " + name, name, "", std::move(avail));
             return Value::makeUnresolved();
         }
 
@@ -573,14 +575,9 @@ private:
 
         // Excess arguments check
         if (expr->args.size() > schema->props.size()) {
-            OpenUIError err;
-            err.source = "parser";
-            err.code = "excess-args";
-            err.statementId = currentStmtId_;
-            err.component = name;
-            err.message = name + " takes at most " + std::to_string(schema->props.size()) + " arguments";
-            err.hint = schema->buildHint();
-            addError(std::move(err));
+            report("parser", "excess-args",
+                   name + " takes at most " + std::to_string(schema->props.size()) + " arguments", name, "",
+                   schema->buildHint());
         }
 
         for (size_t i = 0; i < schema->props.size(); ++i) {
@@ -590,15 +587,8 @@ private:
                     if (ps.hasDefault) {
                         ci.props.emplace_back(ps.name, ps.defaultValue);
                     } else if (!ctx_.isStreaming) {
-                        OpenUIError err;
-                        err.source = "parser";
-                        err.code = "missing-required";
-                        err.statementId = currentStmtId_;
-                        err.component = name;
-                        err.path = "/" + ps.name;
-                        err.message = "missing required field \"/" + ps.name + "\"";
-                        err.hint = schema->buildHint();
-                        addError(std::move(err));
+                        report("parser", "missing-required", "missing required field \"/" + ps.name + "\"", name,
+                               "/" + ps.name, schema->buildHint());
                         return Value::makeUnresolved(); // drop component
                     } else {
                         return Value::makeUnresolved();
@@ -624,15 +614,8 @@ private:
                     if (ps.hasDefault) {
                         ci.props.emplace_back(ps.name, ps.defaultValue);
                     } else if (!ctx_.isStreaming) {
-                        OpenUIError err;
-                        err.source = "parser";
-                        err.code = "null-required";
-                        err.statementId = currentStmtId_;
-                        err.component = name;
-                        err.path = "/" + ps.name;
-                        err.message = "required field \"/" + ps.name + "\" is unresolved/null";
-                        err.hint = schema->buildHint();
-                        addError(std::move(err));
+                        report("parser", "null-required", "required field \"/" + ps.name + "\" is unresolved/null",
+                               name, "/" + ps.name, schema->buildHint());
                         return Value::makeUnresolved();
                     } else {
                         // Streaming: unresolved required prop suppresses error, drops component for now
@@ -648,15 +631,8 @@ private:
                         ci.props.emplace_back(ps.name, ps.defaultValue);
                     } else {
                         if (!ctx_.isStreaming) {
-                            OpenUIError err;
-                            err.source = "parser";
-                            err.code = "null-required";
-                            err.statementId = currentStmtId_;
-                            err.component = name;
-                            err.path = "/" + ps.name;
-                            err.message = "required field \"/" + ps.name + "\" is null";
-                            err.hint = schema->buildHint();
-                            addError(std::move(err));
+                            report("parser", "null-required", "required field \"/" + ps.name + "\" is null", name,
+                                   "/" + ps.name, schema->buildHint());
                         }
                         return Value::makeUnresolved();
                     }
@@ -665,15 +641,8 @@ private:
             }
 
             if (!matchesPropType(argVal, ps, ctx_.isStreaming)) {
-                OpenUIError err;
-                err.source = "parser";
-                err.code = "type-mismatch";
-                err.statementId = currentStmtId_;
-                err.component = name;
-                err.path = "/" + ps.name;
-                err.message = "type mismatch for field \"/" + ps.name + "\"";
-                err.hint = schema->buildHint();
-                addError(std::move(err));
+                report("parser", "type-mismatch", "type mismatch for field \"/" + ps.name + "\"", name, "/" + ps.name,
+                       schema->buildHint());
 
                 if (ps.hasDefault) {
                     ci.props.emplace_back(ps.name, ps.defaultValue);
@@ -693,15 +662,8 @@ private:
                     } else if (item.isComponent()) {
                         filtered.push_back(item);
                     } else {
-                        OpenUIError err;
-                        err.source = "parser";
-                        err.code = "type-mismatch";
-                        err.statementId = currentStmtId_;
-                        err.component = name;
-                        err.path = "/" + ps.name;
-                        err.message = "array item in \"/" + ps.name + "\" must be a component";
-                        err.hint = schema->buildHint();
-                        addError(std::move(err));
+                        report("parser", "type-mismatch", "array item in \"/" + ps.name + "\" must be a component",
+                               name, "/" + ps.name, schema->buildHint());
                     }
                 }
                 argVal = Value::makeArray(std::move(filtered));
@@ -729,7 +691,6 @@ private:
             if (name == "Set") {
                 if (expr->args.size() >= 1 && expr->args[0]) {
                     std::string target = expr->args[0]->strVal;
-                    ac.rawTargets.push_back(target);
                     ac.args.push_back(Value::makeString(target));
                 }
                 if (expr->args.size() >= 2) {
@@ -739,13 +700,11 @@ private:
             } else if (name == "Reset") {
                 for (const auto& a : expr->args) {
                     if (a) {
-                        ac.rawTargets.push_back(a->strVal);
                         ac.args.push_back(Value::makeString(a->strVal));
                     }
                 }
             } else if (name == "Run") {
                 if (!expr->args.empty() && expr->args[0]) {
-                    ac.rawTargets.push_back(expr->args[0]->strVal);
                     ac.args.push_back(Value::makeString(expr->args[0]->strVal));
                 }
             } else if (name == "ToAssistant") {
@@ -782,12 +741,7 @@ private:
                     if (i < expr->args.size()) {
                         Value v = evalExpr(expr->args[i], false);
                         if (!v.isNull() && !matchesPropType(v, ps, ctx_.isStreaming)) {
-                            OpenUIError err;
-                            err.source = "parser";
-                            err.code = "type-mismatch";
-                            err.statementId = currentStmtId_;
-                            err.message = "Invalid argument for action @" + name;
-                            addError(std::move(err));
+                            report("parser", "type-mismatch", "Invalid argument for action @" + name);
                             return Value::makeNull();
                         }
                         ac.args.push_back(v.isUnresolved() ? Value::makeNull() : std::move(v));
@@ -804,12 +758,7 @@ private:
             if (const FunctionSchema* fs = ctx_.library->findFunction(name)) {
                 if (evaluatingDefaults_) return Value::makeNull();
                 if (expr->args.size() > fs->params.size()) {
-                    OpenUIError err;
-                    err.source = "parser";
-                    err.code = "excess-args";
-                    err.statementId = currentStmtId_;
-                    err.message = "Too many arguments for @" + name;
-                    addError(std::move(err));
+                    report("parser", "excess-args", "Too many arguments for @" + name);
                 }
                 Object paramObj;
                 for (size_t i = 0; i < fs->params.size(); ++i) {
@@ -819,12 +768,8 @@ private:
                             paramObj.emplace_back(ps.name, ps.defaultValue);
                         } else if (ps.required) {
                             if (!ctx_.isStreaming) {
-                                OpenUIError err;
-                                err.source = "parser";
-                                err.code = "missing-required";
-                                err.statementId = currentStmtId_;
-                                err.message = "Missing required argument " + ps.name + " for @" + name;
-                                addError(std::move(err));
+                                report("parser", "missing-required",
+                                       "Missing required argument " + ps.name + " for @" + name);
                             }
                             return Value::makeNull();
                         }
@@ -836,12 +781,8 @@ private:
                             paramObj.emplace_back(ps.name, ps.defaultValue);
                         } else if (ps.required) {
                             if (expr->args[i] && expr->args[i]->kind == ExprKind::Null && !ctx_.isStreaming) {
-                                OpenUIError err;
-                                err.source = "parser";
-                                err.code = "null-required";
-                                err.statementId = currentStmtId_;
-                                err.message = "Null required argument " + ps.name + " for @" + name;
-                                addError(std::move(err));
+                                report("parser", "null-required",
+                                       "Null required argument " + ps.name + " for @" + name);
                             }
                             return Value::makeNull();
                         }
@@ -849,12 +790,8 @@ private:
                     }
                     if (!matchesPropType(av, ps, ctx_.isStreaming)) {
                         if (!ctx_.isStreaming) {
-                            OpenUIError err;
-                            err.source = "parser";
-                            err.code = "type-mismatch";
-                            err.statementId = currentStmtId_;
-                            err.message = "Type mismatch for argument " + ps.name + " of @" + name;
-                            addError(std::move(err));
+                            report("parser", "type-mismatch",
+                                   "Type mismatch for argument " + ps.name + " of @" + name);
                         }
                         if (ps.hasDefault) {
                             paramObj.emplace_back(ps.name, ps.defaultValue);
@@ -869,12 +806,7 @@ private:
                     std::string fnErr;
                     Value ret = fs->impl(paramObj, fnErr);
                     if (!fnErr.empty()) {
-                        OpenUIError err;
-                        err.source = "runtime";
-                        err.code = "runtime-error";
-                        err.statementId = currentStmtId_;
-                        err.message = fnErr;
-                        addError(std::move(err));
+                        report("runtime", "runtime-error", fnErr);
                         return Value::makeNull();
                     }
                     return ret;
@@ -884,12 +816,7 @@ private:
         }
 
         // Unknown @Function (spec 3.6)
-        OpenUIError err;
-        err.source = "parser";
-        err.code = "unknown-function";
-        err.statementId = currentStmtId_;
-        err.message = "Unknown function @" + name;
-        addError(std::move(err));
+        report("parser", "unknown-function", "Unknown function @" + name);
         return Value::makeNull();
     }
 
@@ -967,7 +894,9 @@ private:
         }
         if (name == "Round") {
             if (ev.empty()) return Value::makeNumber(0);
-            int dec = (ev.size() >= 2) ? static_cast<int>(ev[1].toNumber()) : 0;
+            // Clamped before the cast; jsRound treats decimals <= 0 alike, and 10^400 is already infinite
+            double d = (ev.size() >= 2) ? ev[1].toNumber() : 0.0;
+            int dec = std::isnan(d) ? 0 : static_cast<int>(std::clamp(d, 0.0, 400.0));
             return applyMathOp(ev[0], [dec](double x) { return jsRound(x, dec); });
         }
         if (name == "Abs") {

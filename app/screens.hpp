@@ -20,6 +20,18 @@ struct ScreenButton {
     int id = 0;
 };
 
+// Rounded buttons with centred labels. The label sits textDy below the button's top, or is centred
+// vertically when textDy is negative.
+void drawButtons(Canvas& c, const Theme& th, const std::vector<ScreenButton>& buttons, float scale = 0.42f,
+                 float textDy = -1.0f);
+// The id of the button a touch was released on, or -1
+int hitButton(const std::vector<ScreenButton>& buttons, const InputState& in);
+
+// A QR code on white with a 2-module quiet zone, in whole-pixel cells (at least minCell) as large as
+// fits in box. qrSide is the drawn square's side.
+float qrSide(const QrMatrix& qr, float box, float minCell = 1.0f);
+void drawQr(Canvas& c, const QrMatrix& qr, float x, float y, float box, float minCell = 1.0f);
+
 // First-run setup: welcome, AI connection, optional voice input, done.
 // SELECT reopens it later.
 class SetupWizard {

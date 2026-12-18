@@ -60,7 +60,6 @@ private:
     SDL_Texture* topLeftTex_ = nullptr;
     SDL_Texture* topRightTex_ = nullptr;
     SDL_Texture* bottomTex_ = nullptr;
-    ScreenTarget activeTarget_ = ScreenTarget::TopLeft;
     bool initialized_ = false;
     float simSlider3D_ = 0.0f;
     bool prevMouseDown_ = false;
@@ -68,6 +67,7 @@ private:
     float lastTouchY_ = 0.0f;
 
     std::unordered_map<uint32_t, SDL_Texture*> textures_;
+    TextWidthCache widthCache_;
     uint32_t nextTextureId_ = 1;
 
     void drawGlyph5x7(float x, float y, float pixelSize, Color color, char c);

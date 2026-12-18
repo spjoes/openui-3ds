@@ -1,5 +1,6 @@
 #include "openui/runtime.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <regex>
@@ -66,6 +67,12 @@ bool isValidNumeric(const Value& v) {
     return false;
 }
 
+// minLength / maxLength as a count. Clamped before the cast, which is undefined for huge values.
+size_t lengthLimit(const Value& param) {
+    double n = std::max(0.0, param.toNumber()); // NaN becomes 0
+    return n >= 1e9 ? static_cast<size_t>(1000000000) : static_cast<size_t>(n);
+}
+
 } // namespace
 
 ValidationResult validateValue(const Value& value, const Value& rules) {
@@ -99,14 +106,14 @@ ValidationResult validateValue(const Value& value, const Value& rules) {
                 return {false, "numeric", "Must be a number"};
             }
         } else if (rule == "minLength") {
-            size_t minLen = static_cast<size_t>(std::max(0.0, param.toNumber()));
+            size_t minLen = lengthLimit(param);
             size_t len = value.isString() ? value.strVal.size()
                        : (value.isArray() && value.arrVal ? value.arrVal->size() : 0);
             if (len < minLen) {
                 return {false, "minLength", "Must be at least " + std::to_string(minLen) + " characters"};
             }
         } else if (rule == "maxLength") {
-            size_t maxLen = static_cast<size_t>(std::max(0.0, param.toNumber()));
+            size_t maxLen = lengthLimit(param);
             size_t len = value.isString() ? value.strVal.size()
                        : (value.isArray() && value.arrVal ? value.arrVal->size() : 0);
             if (len > maxLen) {
@@ -285,14 +292,6 @@ Value Session::getFormField(const std::string& formName, const std::string& fiel
     if (fit == formFields_.end()) return Value::makeNull();
     auto it = fit->second.find(fieldName);
     return (it != fit->second.end()) ? it->second.value : Value::makeNull();
-}
-
-ValidationResult Session::validateField(const std::string& formName, const std::string& fieldName) const {
-    auto fit = formFields_.find(formName);
-    if (fit == formFields_.end()) return {true, "", ""};
-    auto it = fit->second.find(fieldName);
-    if (it == fit->second.end()) return {true, "", ""};
-    return validateValue(it->second.value, it->second.rules);
 }
 
 bool Session::validateForm(const std::string& formName,
@@ -503,8 +502,7 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
             }
             ev.formName = formName;
             ev.formState = buildFormStateSnapshot(formName);
-            emittedEvents_.push_back(ev);
-            if (eventCallback_) eventCallback_(ev);
+            emitEvent(ev);
         } else if (a.name == "OpenUrl") {
             HostEvent ev;
             ev.type = "open_url";
@@ -515,8 +513,7 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
             }
             ev.formName = formName;
             ev.formState = buildFormStateSnapshot(formName);
-            emittedEvents_.push_back(ev);
-            if (eventCallback_) eventCallback_(ev);
+            emitEvent(ev);
         } else if (const ActionSchema* as = lib_.findAction(a.name)) {
             HostEvent ev;
             ev.type = a.name;
@@ -527,12 +524,17 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
             }
             ev.formName = formName;
             ev.formState = buildFormStateSnapshot(formName);
-            emittedEvents_.push_back(ev);
-            if (eventCallback_) eventCallback_(ev);
+            emitEvent(ev);
         }
     }
 
     return true;
+}
+
+void Session::emitEvent(const HostEvent& ev) {
+    emittedEvents_.push_back(ev);
+    if (emittedEvents_.size() > MAX_EMITTED_EVENTS) emittedEvents_.erase(emittedEvents_.begin());
+    if (eventCallback_) eventCallback_(ev);
 }
 
 } // namespace openui

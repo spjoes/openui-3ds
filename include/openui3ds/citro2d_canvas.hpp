@@ -69,6 +69,7 @@ private:
     C3D_RenderTarget* bottom_ = nullptr;
     C2D_TextBuf dynamicBuf_ = nullptr;
     C2D_TextBuf measureBuf_ = nullptr;
+    TextWidthCache widthCache_;
     ScreenTarget activeTarget_ = ScreenTarget::TopLeft;
     bool prevTouchHeld_ = false;
     float lastTouchX_ = 0.0f;

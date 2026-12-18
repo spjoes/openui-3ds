@@ -193,8 +193,8 @@ void SDL2Canvas::pollInput(InputState& out) {
     const uint8_t* ks = SDL_GetKeyboardState(nullptr);
     if (ks[SDL_SCANCODE_UP])    { out.keysHeld |= InputState::BTN_UP;    out.circleY =  1.0f; }
     if (ks[SDL_SCANCODE_DOWN])  { out.keysHeld |= InputState::BTN_DOWN;  out.circleY = -1.0f; }
-    if (ks[SDL_SCANCODE_LEFT])  { out.keysHeld |= InputState::BTN_LEFT;  out.circleX = -1.0f; }
-    if (ks[SDL_SCANCODE_RIGHT]) { out.keysHeld |= InputState::BTN_RIGHT; out.circleX =  1.0f; }
+    if (ks[SDL_SCANCODE_LEFT])  out.keysHeld |= InputState::BTN_LEFT;
+    if (ks[SDL_SCANCODE_RIGHT]) out.keysHeld |= InputState::BTN_RIGHT;
 
     int mx = 0, my = 0;
     uint32_t mb = SDL_GetMouseState(&mx, &my);
@@ -224,7 +224,6 @@ void SDL2Canvas::pollInput(InputState& out) {
 void SDL2Canvas::beginFrame() {}
 
 void SDL2Canvas::beginScreen(ScreenTarget target, Color clearColor) {
-    activeTarget_ = target;
     SDL_Texture* tex = (target == ScreenTarget::TopLeft)  ? topLeftTex_
                      : (target == ScreenTarget::TopRight) ? topRightTex_
                                                           : bottomTex_;
@@ -386,9 +385,11 @@ static std::string utf8ToBitmapText(const std::string& s) {
 }
 
 float SDL2Canvas::measureTextWidth(const std::string& text, float scale) {
-    std::string clean = utf8ToBitmapText(text);
-    float px = std::max(1.0f, scale * 2.2f);
-    return static_cast<float>(clean.size()) * (6.0f * px);
+    return widthCache_.get(text, scale, [](const std::string& s, float sc) {
+        std::string clean = utf8ToBitmapText(s);
+        float px = std::max(1.0f, sc * 2.2f);
+        return static_cast<float>(clean.size()) * (6.0f * px);
+    });
 }
 
 float SDL2Canvas::measureTextHeight(float scale) {

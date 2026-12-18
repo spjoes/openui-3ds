@@ -2,11 +2,11 @@
 
 #include "openui/value.hpp"
 #include "openui3ds/stream_client.hpp"
+#include "openui3ds/version.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
-#include <cstring>
 #include <curl/curl.h>
 
 #ifdef __3DS__
@@ -279,7 +279,7 @@ bool Transcriber::start(const std::string& endpoint, const std::string& apiKey,
     curl_easy_setopt(easy_, CURLOPT_WRITEDATA, this);
     curl_easy_setopt(easy_, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(easy_, CURLOPT_TIMEOUT, 60L);
-    curl_easy_setopt(easy_, CURLOPT_USERAGENT, "OpenUI-3DS/1.0");
+    curl_easy_setopt(easy_, CURLOPT_USERAGENT, OPENUI3DS_USER_AGENT);
     applyTlsOptions(easy_);
 
     curl_multi_add_handle(multi_, easy_);

@@ -17,7 +17,6 @@ struct HardwareSnapshot {
     float accelZ = 1.0f;
     float gyroX = 0.0f;
     float gyroY = 0.0f;
-    float gyroZ = 0.0f;
     uint64_t uptimeSeconds = 0;
     std::string platform = "Nintendo 3DS";
 };
@@ -36,7 +35,6 @@ public:
     // Poll hardware sensors once per frame; returns smoothed tilt offsets for gyro parallax
     void update(uint64_t nowMs, float slider3D);
 
-    const HardwareSnapshot& snapshot() const { return snap_; }
     float smoothedTiltX() const { return tiltX_; }
     float smoothedTiltY() const { return tiltY_; }
 

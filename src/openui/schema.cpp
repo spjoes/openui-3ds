@@ -17,10 +17,6 @@ bool isBuiltinAction(const std::string& name) {
            name == "ToAssistant" || name == "OpenUrl";
 }
 
-bool isReservedForm(const std::string& name) {
-    return name == "Query" || name == "Mutation" || name == "Action";
-}
-
 std::string ComponentSchema::buildHint() const {
     std::string out = "Signature: " + name + "(";
     for (size_t i = 0; i < props.size(); ++i) {
@@ -123,8 +119,6 @@ PropSchema parsePropSchema(const std::string& propName, const Value& propDef,
             ps.type = PropType::Action;
         } else {
             ps.type = PropType::Component;
-            ps.componentOnly = true;
-            ps.allowedComponentRefs.push_back(defName);
         }
         return ps;
     }
@@ -136,12 +130,8 @@ PropSchema parsePropSchema(const std::string& propName, const Value& propDef,
             for (const auto& opt : *anyOf->arrVal) {
                 if (const Value* r = opt.getField("$ref")) {
                     std::string dn = extractDefName(r->strVal);
-                    if (isActionDefName(dn, lib)) {
-                        allComponents = false;
-                    } else {
-                        allActions = false;
-                        ps.allowedComponentRefs.push_back(dn);
-                    }
+                    if (isActionDefName(dn, lib)) allComponents = false;
+                    else allActions = false;
                 } else {
                     allActions = false;
                     allComponents = false;
@@ -153,7 +143,6 @@ PropSchema parsePropSchema(const std::string& propName, const Value& propDef,
             }
             if (allComponents) {
                 ps.type = PropType::Component;
-                ps.componentOnly = true;
                 return ps;
             }
         }
@@ -175,30 +164,16 @@ PropSchema parsePropSchema(const std::string& propName, const Value& propDef,
         if (const Value* items = propDef.getField("items")) {
             if (const Value* r = items->getField("$ref")) {
                 std::string dn = extractDefName(r->strVal);
-                if (!isActionDefName(dn, lib)) {
-                    ps.itemType = PropType::Component;
-                    ps.itemComponentOnly = true;
-                    ps.allowedComponentRefs.push_back(dn);
-                }
+                if (!isActionDefName(dn, lib)) ps.itemComponentOnly = true;
             } else if (const Value* anyOf = items->getField("anyOf")) {
                 if (anyOf->isArray() && anyOf->arrVal && !anyOf->arrVal->empty()) {
                     bool allComp = true;
                     for (const auto& opt : *anyOf->arrVal) {
-                        if (const Value* r = opt.getField("$ref")) {
-                            std::string dn = extractDefName(r->strVal);
-                            if (isActionDefName(dn, lib)) allComp = false;
-                            else ps.allowedComponentRefs.push_back(dn);
-                        } else {
-                            allComp = false;
-                        }
+                        const Value* r = opt.getField("$ref");
+                        if (!r || isActionDefName(extractDefName(r->strVal), lib)) allComp = false;
                     }
-                    if (allComp) {
-                        ps.itemType = PropType::Component;
-                        ps.itemComponentOnly = true;
-                    }
+                    if (allComp) ps.itemComponentOnly = true;
                 }
-            } else if (const Value* it = items->getField("type")) {
-                ps.itemType = parseJsonType(it->strVal);
             }
         }
     }
@@ -217,8 +192,6 @@ bool LibrarySpec::fromJson(const std::string& jsonText, LibrarySpec& out, std::s
     }
 
     out = LibrarySpec{};
-    if (const Value* id = root.getField("id")) out.id = id->strVal;
-    if (const Value* ver = root.getField("version")) out.version = ver->strVal;
     if (const Value* rc = root.getField("root")) out.rootComponent = rc->strVal;
     else out.rootComponent.clear();
 
@@ -231,7 +204,6 @@ bool LibrarySpec::fromJson(const std::string& jsonText, LibrarySpec& out, std::s
             for (const auto& kv : *acts->objVal) {
                 ActionSchema as;
                 as.name = kv.first;
-                if (const Value* d = kv.second.getField("description")) as.description = d->strVal;
                 if (const Value* params = kv.second.getField("params")) {
                     std::vector<std::string> reqs;
                     if (const Value* r = params->getField("required")) {
@@ -260,10 +232,6 @@ bool LibrarySpec::fromJson(const std::string& jsonText, LibrarySpec& out, std::s
             for (const auto& kv : *funcs->objVal) {
                 FunctionSchema fs;
                 fs.name = kv.first;
-                if (const Value* d = kv.second.getField("description")) fs.description = d->strVal;
-                if (const Value* ret = kv.second.getField("returns")) {
-                    if (const Value* rt = ret->getField("type")) fs.returnType = parseJsonType(rt->strVal);
-                }
                 if (const Value* params = kv.second.getField("params")) {
                     std::vector<std::string> reqs;
                     if (const Value* r = params->getField("required")) {
@@ -365,15 +333,12 @@ std::string LibrarySpec::generateSystemPrompt() const {
 }
 
 static PropSchema mkProp(std::string name, PropType type, bool req = false,
-                         bool bindable = false, std::vector<std::string> enums = {},
-                         PropType itemType = PropType::Any, bool itemCompOnly = false) {
+                         bool bindable = false, bool itemCompOnly = false) {
     PropSchema p;
     p.name = std::move(name);
     p.type = type;
     p.required = req;
     p.bindable = bindable;
-    p.enumValues = std::move(enums);
-    p.itemType = itemType;
     p.itemComponentOnly = itemCompOnly;
     return p;
 }
@@ -388,8 +353,6 @@ static PropSchema act(std::string n) { return mkProp(std::move(n), PropType::Act
 
 LibrarySpec createStandard3DSLibrary() {
     LibrarySpec lib;
-    lib.id = "openui3ds";
-    lib.version = "1.1.0";
     lib.rootComponent = "Stack";
 
     auto add = [&lib](const char* name, const char* signature, const char* description,
@@ -605,8 +568,8 @@ LibrarySpec createStandard3DSLibrary() {
     // ---- 3DS additions ----
     add("DualScreen", "DualScreen(top: Component[], bottom: Component[])",
         "3DS only: put components on the top (3D) and bottom (touch) screens explicitly",
-        {mkProp("top", PropType::Array, true, false, {}, PropType::Component, true),
-         mkProp("bottom", PropType::Array, true, false, {}, PropType::Component, true)});
+        {mkProp("top", PropType::Array, true, false, true),
+         mkProp("bottom", PropType::Array, true, false, true)});
     add("Header", "Header(title: string, subtitle?: string)", "3DS: large page header", {req("title"), opt("subtitle")});
     add("Text", "Text(text: string, variant?: \"body\" | \"heading\" | \"caption\" | \"bold\" | \"muted\")", "3DS: one line or paragraph of text",
         {req("text"), opt("variant"), opt("subtext"), opt("subtextVariant"), opt("size")});

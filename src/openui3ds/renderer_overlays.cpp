@@ -50,8 +50,20 @@ std::string today() {
 bool modalIsOpen(const openui::Value& modal, const openui::Session& session) {
     const openui::Value* o = modal.getProp("open");
     if (!o) return false;
-    openui::Value v = (o->isBinding() && o->bindVal) ? session.getState(o->bindVal->stateName) : *o;
+    std::string bound = bindingName(o);
+    openui::Value v = bound.empty() ? *o : session.getState(bound);
     return v.isBool() ? v.boolVal : (v.isString() && v.strVal == "true");
+}
+
+// The ends of a DatePicker value: {from, to} of a range object, or {date, ""} for a single date
+std::pair<std::string, std::string> dateRangeOf(const openui::Value& v) {
+    if (v.isObject()) {
+        const openui::Value* from = v.getField("from");
+        const openui::Value* to = v.getField("to");
+        return {(from && !from->isNull()) ? from->toDisplayString() : "",
+                (to && !to->isNull()) ? to->toDisplayString() : ""};
+    }
+    return {v.isNull() ? "" : v.toDisplayString(), ""};
 }
 
 } // namespace
@@ -60,15 +72,9 @@ namespace detail {
 
 // Text shown for a DatePicker value: "2026-12-20", or "2026-12-20 to 2026-12-24" for a range.
 std::string describeDateValue(const openui::Value& v) {
-    if (v.isObject()) {
-        const openui::Value* from = v.getField("from");
-        const openui::Value* to = v.getField("to");
-        std::string f = (from && !from->isNull()) ? from->toDisplayString() : "";
-        std::string t = (to && !to->isNull()) ? to->toDisplayString() : "";
-        if (f.empty()) return "";
-        return t.empty() ? f : (f + " to " + t);
-    }
-    return v.isNull() ? "" : v.toDisplayString();
+    auto [from, to] = dateRangeOf(v);
+    if (from.empty()) return "";
+    return to.empty() ? from : (from + " to " + to);
 }
 
 } // namespace detail
@@ -111,8 +117,8 @@ void Renderer::renderModalOverlay(Canvas& canvas, openui::Session& session, cons
     float innerW = w - 16.0f;
 
     std::vector<const openui::Value*> kids;
-    if (const openui::Value* ch = modal.getProp("children"); ch && ch->isArray() && ch->arrVal) {
-        for (const auto& c : *ch->arrVal) {
+    if (const openui::Array* ch = modal.getPropArray("children")) {
+        for (const auto& c : *ch) {
             if (hasContentForScreen(c, session, isTopScreen, false)) kids.push_back(&c);
         }
     }
@@ -130,8 +136,7 @@ void Renderer::renderModalOverlay(Canvas& canvas, openui::Session& session, cons
     float x = (screenW - w) * 0.5f;
     float y = areaTop + std::max(6.0f, (areaH - h) * 0.5f);
 
-    canvas.drawRoundedRect(x, y, w, h, 6.0f, theme_.surface, depth);
-    canvas.drawRectOutline(x, y, w, h, 1.0f, theme_.primary, depth);
+    drawPanel(canvas, x, y, w, h, 6.0f, theme_.surface, theme_.primary, depth);
     canvas.drawRect(x, y + headH, w, 1.0f, theme_.border, depth);
     std::string title = modal.getPropString("title");
     canvas.drawText(x + 8.0f, y + 6.0f, 0.48f, theme_.textPrimary,
@@ -151,10 +156,8 @@ void Renderer::renderModalOverlay(Canvas& canvas, openui::Session& session, cons
 
     canvas.setClip({x, y + headH, w, h - headH});
     float cy = y + headH + 6.0f;
-    for (const auto* k : kids) {
-        float kh = renderNode(canvas, session, *k, x + 8.0f, cy, innerW, depth + 0.5f, "", !isTopScreen, isTopScreen, false);
-        if (kh > 0.0f) cy += kh + 6.0f;
-    }
+    cy = renderColumn(canvas, session, kids, x + 8.0f, cy, innerW, depth + 0.5f, "", !isTopScreen, isTopScreen, false,
+                      6.0f);
     if (isTopScreen && kids.empty()) {
         canvas.drawText(x + 8.0f, cy, 0.40f, theme_.textSecondary, "Continue on the touch screen.", depth + 0.5f);
     }
@@ -173,9 +176,7 @@ void Renderer::renderModalOverlay(Canvas& canvas, openui::Session& session, cons
 }
 
 void Renderer::renderDatePickerOverlay(Canvas& canvas, openui::Session& session, bool isTopScreen) {
-    openui::Value cur = datePicker_.bindingState.empty()
-                        ? session.getFormField(datePicker_.formName, datePicker_.fieldName)
-                        : session.getState(datePicker_.bindingState);
+    openui::Value cur = readField(session, datePicker_.bindingState, datePicker_.formName, datePicker_.fieldName);
 
     if (isTopScreen) {
         // Top screen: what's selected so far, large
@@ -184,8 +185,7 @@ void Renderer::renderDatePickerOverlay(Canvas& canvas, openui::Session& session,
         float w = 300.0f, h = 86.0f;
         float x = (TOP_SCREEN_W - w) * 0.5f, y = HEADER_H + (areaH - h) * 0.5f;
         float depth = theme_.depthElevated + 3.0f;
-        canvas.drawRoundedRect(x, y, w, h, 6.0f, theme_.surface, depth);
-        canvas.drawRectOutline(x, y, w, h, 1.0f, theme_.primary, depth);
+        drawPanel(canvas, x, y, w, h, 6.0f, theme_.surface, theme_.primary, depth);
         canvas.drawText(x + 10.0f, y + 8.0f, 0.42f, theme_.textSecondary,
                         datePicker_.range ? "Choose a date range" : "Choose a date", depth + 0.5f);
         std::string big, small;
@@ -245,13 +245,7 @@ void Renderer::renderDatePickerOverlay(Canvas& canvas, openui::Session& session,
         canvas.drawText(gx + cellW * (static_cast<float>(i) + 0.5f) - lw * 0.5f, wy, 0.36f, theme_.textMuted, DAYS[i], 0.0f);
     }
 
-    std::string selFrom, selTo;
-    if (cur.isObject()) {
-        if (const openui::Value* f = cur.getField("from")) selFrom = f->isNull() ? "" : f->toDisplayString();
-        if (const openui::Value* t = cur.getField("to")) selTo = t->isNull() ? "" : t->toDisplayString();
-    } else if (!cur.isNull()) {
-        selFrom = cur.toDisplayString();
-    }
+    auto [selFrom, selTo] = dateRangeOf(cur);
     if (datePicker_.range && !datePicker_.rangeStart.empty()) {
         selFrom = datePicker_.rangeStart;
         selTo.clear();
@@ -294,9 +288,7 @@ void Renderer::openDatePicker(const InteractiveWidget& w, openui::Session& sessi
     datePicker_.bindingState = w.bindingState;
     datePicker_.rules = w.rules;
 
-    openui::Value cur = w.bindingState.empty() ? session.getFormField(w.formName, w.fieldName)
-                                               : session.getState(w.bindingState);
-    std::string start = describeDateValue(cur);
+    std::string start = describeDateValue(readField(session, w));
     int y = 0, m = 0, d = 0;
     if (!parseDate(start, y, m, d)) parseDate(today(), y, m, d);
     datePicker_.year = y;
@@ -318,10 +310,8 @@ void Renderer::pickDate(const std::string& date, openui::Session& session) {
     } else {
         v = openui::Value::makeString(date);
     }
-    if (!datePicker_.bindingState.empty()) session.setState(datePicker_.bindingState, v);
-    if (!datePicker_.fieldName.empty()) {
-        session.setFormField(datePicker_.formName, datePicker_.fieldName, v, "datepicker", datePicker_.rules);
-    }
+    commitField(session, datePicker_.bindingState, datePicker_.formName, datePicker_.fieldName, v, "datepicker",
+                datePicker_.rules);
     datePicker_ = DatePickerOverlay{};
     focusedIndex_ = 0;
 }

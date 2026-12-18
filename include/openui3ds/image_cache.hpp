@@ -57,7 +57,6 @@ private:
         Image image;
         std::string bytes;        // raw file bytes waiting to be decoded
         bool needsDecode = false;
-        bool downloading = false;
         bool queued = false;      // http(s), waiting for a free download slot
         bool isNetwork = false;
         uint64_t lastUsedFrame = 0;
@@ -71,7 +70,7 @@ private:
 
     void startDownload(const std::string& src, Entry& e);
     void pumpDownloads();
-    void decode(const std::string& src, Entry& e, Canvas& canvas);
+    void decode(Entry& e, Canvas& canvas);
     void evict(Canvas& canvas);
     void fail(Entry& e, const std::string& why);
 

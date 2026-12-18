@@ -7,8 +7,11 @@
 #include "openui3ds/theme.hpp"
 
 #include <functional>
+#include <map>
+#include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -19,19 +22,12 @@ enum class BottomMode : uint8_t {
     StreamInspector  // Live OpenUI Lang stream, $state store, and diagnostics
 };
 
-enum class RoutingMode : uint8_t {
-    SmartDualScreen, // Top = Display/3D Stage, Bottom = Interactive Touch Control Deck (default)
-    Mirror           // Legacy single-tree mirror on both screens
-};
-
 enum class DockAction : uint8_t {
     PrevDemo,
     NextDemo,
     AskAI,
     Voice,
-    SignInChatGPT,
-    ReplayStream,
-    ToggleInspector
+    SignInChatGPT
 };
 
 struct InteractiveWidget {
@@ -73,10 +69,8 @@ using DockCallback = std::function<void(DockAction action)>;
 
 struct RenderMetrics {
     int nodeCount = 0;
-    int interactiveCount = 0;
     float contentHeightTop = 0.0f;
     float contentHeightBottom = 0.0f;
-    uint32_t lastFrameUs = 0;
     std::vector<std::string> unknownComponents; // types drawn with the fallback box this frame
 };
 
@@ -89,15 +83,9 @@ class Renderer {
 public:
     Renderer() = default;
 
-    void setTheme(const Theme& t) { theme_ = t; }
     const Theme& theme() const { return theme_; }
 
-    void setBottomMode(BottomMode mode) { bottomMode_ = mode; }
-    BottomMode bottomMode() const { return bottomMode_; }
     void cycleBottomMode();
-
-    void setRoutingMode(RoutingMode mode) { routingMode_ = mode; }
-    RoutingMode routingMode() const { return routingMode_; }
 
     void setStatusBanner(const std::string& leftText, const std::string& rightText) {
         statusLeft_ = leftText;
@@ -142,7 +130,6 @@ public:
 private:
     Theme theme_;
     BottomMode bottomMode_ = BottomMode::InteractiveUI;
-    RoutingMode routingMode_ = RoutingMode::SmartDualScreen;
     std::string statusLeft_ = "OpenUI 3DS";
     std::string statusRight_;
     bool signedInChatGPT_ = false;
@@ -193,6 +180,18 @@ private:
     openui::Value cachedViewRoot_;
     const openui::Value& viewRoot(const openui::Session& session);
 
+    // measureNodeHeight results for the current frame, keyed by node and everything else the
+    // height depends on. Cleared at the start of every frame and whenever the view tree is
+    // rebuilt. Containers measure their children before drawing them, so without this a
+    // Card nested n deep is laid out 2^n times.
+    using MeasureKey = std::tuple<const openui::ComponentInstance*, float, std::string, bool, bool>;
+    std::map<MeasureKey, float> measureCache_;
+
+    // Parsed Markdown by source text, so a Markdown node isn't re-parsed every frame (or
+    // twice, when a Callout measures its description and then draws it). Bounded.
+    std::unordered_map<std::string, std::shared_ptr<const std::vector<md::Block>>> markdownCache_;
+    std::shared_ptr<const std::vector<md::Block>> parsedMarkdown(const std::string& text);
+
     // Component-level `visible` prop (Callout visible, Modal open) resolved against $state.
     bool isHidden(const openui::Value& node, const openui::Session& session) const;
 
@@ -216,6 +215,22 @@ private:
                      float x, float y, float maxW, float baseDepth,
                      const std::string& enclosingForm, bool collectHits,
                      bool isTopScreen, bool insideExplicitBranch = false);
+
+    // Renders kids (Values or Value pointers) top to bottom starting at y, `gap` apart, and returns
+    // the y below the last one. Children that draw nothing get no gap unless gapAfterEmpty.
+    template <typename Range>
+    float renderColumn(Canvas& canvas, openui::Session& session, const Range& kids, float x, float y,
+                       float maxW, float baseDepth, const std::string& enclosingForm, bool collectHits,
+                       bool isTopScreen, bool insideExplicitBranch, float gap, bool gapAfterEmpty = false) {
+        for (const auto& kid : kids) {
+            float h = renderNode(canvas, session, derefValue(kid), x, y, maxW, baseDepth, enclosingForm,
+                                 collectHits, isTopScreen, insideExplicitBranch);
+            if (h > 0.0f || gapAfterEmpty) y += h + gap;
+        }
+        return y;
+    }
+    static const openui::Value& derefValue(const openui::Value& v) { return v; }
+    static const openui::Value& derefValue(const openui::Value* v) { return *v; }
 
     // Per-family node renderers, called by renderNode. Each returns nullopt when the node
     // isn't one of its types.
@@ -271,11 +286,11 @@ private:
     void renderTopPass(Canvas& canvas, openui::Session& session, ScreenTarget target, float parallax, float slider3D);
     void renderBottomPass(Canvas& canvas, openui::Session& session);
     void renderInspector(Canvas& canvas, openui::Session& session);
-    void drawBottomDock(Canvas& canvas, const openui::Session& session);
+    void drawBottomDock(Canvas& canvas);
 
     void activateWidget(const InteractiveWidget& w, openui::Session& session, Canvas& canvas, float touchX = -1.0f);
     void drawTopHeader(Canvas& canvas, const openui::Session& session, float slider3D);
-    void drawBottomHeader(Canvas& canvas, const openui::Session& session);
+    void drawBottomHeader(Canvas& canvas);
 };
 
 } // namespace openui3ds

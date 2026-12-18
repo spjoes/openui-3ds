@@ -24,7 +24,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
-#include <memory>
 #include <string>
 #include <vector>
 
@@ -49,7 +48,7 @@ static bool readTextFile(const std::string& path, std::string& out) {
 static DemoProgram demoFromFile(const std::string& path, const std::string& source) {
     std::string name = path.substr(path.find_last_of('/') + 1);
     if (name.size() > 4) name = name.substr(0, name.size() - 4);
-    return {name, path, source, ""};
+    return {name, source, ""};
 }
 
 // Every *.oui file in the examples folder becomes a demo, so anyone can stream their own
@@ -299,14 +298,45 @@ int main(int argc, char** argv) {
             } else {
                 llmHost.startChatGPTLogin();
             }
-        } else if (act == DockAction::ReplayStream) {
-            if (liveAiMode) {
-                openAskAIPrompt();
-            } else {
-                loadDemo(demoIdx, true);
-            }
         }
     });
+
+    // The overlays' QR code: the top screen's left column, centred in a 186px box
+    auto drawOverlayQr = [&](const QrMatrix& qr) {
+        if (qr.size <= 0) return;
+        drawQr(canvas, qr, 14.0f, 26.0f + (186.0f - qrSide(qr, 186.0f, 2.0f)) * 0.5f, 186.0f, 2.0f);
+    };
+
+    // Touchscreen buttons of the sign-in overlay, shared by drawing and hit-testing
+    enum SignInButton { kSignInPrimary = 1, kSignInSecond, kSignInThird, kSignInBack };
+    auto signInButtons = [&]() {
+        const Theme& th = renderer.theme();
+        bool signedIn = llmHost.isSignedInWithChatGPT();
+        return std::vector<ScreenButton>{
+            {{16, 36, 288, 32}, signedIn ? "Model: " + llmHost.model() + " (Tap to Switch)" : "Paste Auth Code (swkbd)",
+             th.primary, kSignInPrimary},
+            {{16, 78, 288, 32}, signedIn ? "Refresh Models from Account" : "Set OAuth Client ID (oaiapp_...)",
+             th.surfaceAlt, kSignInSecond},
+            {{16, 120, 288, 32}, signedIn ? "Sign Out (Clear OAuth Tokens)" : "Use API Key Instead (swkbd)",
+             signedIn ? th.danger : th.surfaceAlt, kSignInThird},
+            {{16, 178, 288, 34}, "Back to OpenUI [B]", th.secondary, kSignInBack},
+        };
+    };
+
+    // Touchscreen buttons of the @OpenUrl overlay
+    enum UrlButton { kUrlOpen = 1, kUrlBack };
+    auto urlButtons = [&]() {
+        const Theme& th = renderer.theme();
+#ifdef __3DS__
+        const char* openLabel = "Open in 3DS Browser (Limited TLS)";
+#else
+        const char* openLabel = "Open in System Browser";
+#endif
+        return std::vector<ScreenButton>{
+            {{16, 54, 288, 36}, openLabel, th.primary, kUrlOpen},
+            {{16, 112, 288, 36}, "Back to OpenUI [B]", th.secondary, kUrlBack},
+        };
+    };
 
     // Helper: render the Dual-Screen "Sign in with ChatGPT" QR Code & Auth screen
     auto renderSignInOverlay = [&]() {
@@ -323,24 +353,7 @@ int main(int argc, char** argv) {
         canvas.drawRect(0, 0, TOP_SCREEN_W, 20, th.surface);
         canvas.drawText(10, 5, 0.44f, th.textPrimary, "Sign in with ChatGPT (OAuth 2.0 + PKCE)");
 
-        if (!signedIn && qr.size > 0) {
-            float maxBox = 186.0f;
-            float cell = std::floor(maxBox / static_cast<float>(qr.size + 4));
-            if (cell < 2.0f) cell = 2.0f;
-            float boxSize = cell * static_cast<float>(qr.size + 4);
-            float qx = 14.0f;
-            float qy = 26.0f + (maxBox - boxSize) * 0.5f;
-            canvas.drawRect(qx, qy, boxSize, boxSize, {255, 255, 255, 255});
-            float ox = qx + cell * 2.0f;
-            float oy = qy + cell * 2.0f;
-            for (int y = 0; y < qr.size; ++y) {
-                for (int x = 0; x < qr.size; ++x) {
-                    if (qr.at(x, y)) {
-                        canvas.drawRect(ox + x * cell, oy + y * cell, cell, cell, {12, 16, 24, 255});
-                    }
-                }
-            }
-        }
+        if (!signedIn) drawOverlayQr(qr);
 
         float rx = signedIn ? 18.0f : 210.0f;
         canvas.drawText(rx, 30, 0.48f, signedIn ? th.success : th.info,
@@ -379,23 +392,7 @@ int main(int argc, char** argv) {
         canvas.drawRect(0, 0, BOTTOM_SCREEN_W, 20, th.surface);
         canvas.drawText(10, 5, 0.42f, th.info, signedIn ? "CHATGPT MODEL & ACCOUNT" : "CHATGPT OAUTH CONTROLS");
 
-        auto drawBtn = [&](Rect r, const std::string& label, Color bg) {
-            canvas.drawRoundedRect(r.x, r.y, r.w, r.h, 5.0f, bg);
-            float tw = canvas.measureTextWidth(label, 0.40f);
-            canvas.drawText(r.x + (r.w - tw) * 0.5f, r.y + 8.0f, 0.40f, th.textPrimary, label);
-        };
-
-        if (signedIn) {
-            drawBtn({16, 36,  288, 32}, "Model: " + llmHost.model() + " (Tap to Switch)", th.primary);
-            drawBtn({16, 78,  288, 32}, "Refresh Models from Account", th.surfaceAlt);
-            drawBtn({16, 120, 288, 32}, "Sign Out (Clear OAuth Tokens)", th.danger);
-            drawBtn({16, 178, 288, 34}, "Back to OpenUI [B]", th.secondary);
-        } else {
-            drawBtn({16, 36,  288, 32}, "Paste Auth Code (swkbd)", th.primary);
-            drawBtn({16, 78,  288, 32}, "Set OAuth Client ID (oaiapp_...)", th.surfaceAlt);
-            drawBtn({16, 120, 288, 32}, "Use API Key Instead (swkbd)", th.surfaceAlt);
-            drawBtn({16, 178, 288, 34}, "Back to OpenUI [B]", th.secondary);
-        }
+        drawButtons(canvas, th, signInButtons(), 0.40f, 8.0f);
 
         canvas.endFrame();
     };
@@ -412,24 +409,7 @@ int main(int argc, char** argv) {
         canvas.drawRect(0, 0, TOP_SCREEN_W, 20, th.surface);
         canvas.drawText(10, 5, 0.44f, th.textPrimary, "Open Link (@OpenUrl)");
 
-        if (activeUrlQr.size > 0) {
-            float maxBox = 186.0f;
-            float cell = std::floor(maxBox / static_cast<float>(activeUrlQr.size + 4));
-            if (cell < 2.0f) cell = 2.0f;
-            float boxSize = cell * static_cast<float>(activeUrlQr.size + 4);
-            float qx = 14.0f;
-            float qy = 26.0f + (maxBox - boxSize) * 0.5f;
-            canvas.drawRect(qx, qy, boxSize, boxSize, {255, 255, 255, 255});
-            float ox = qx + cell * 2.0f;
-            float oy = qy + cell * 2.0f;
-            for (int y = 0; y < activeUrlQr.size; ++y) {
-                for (int x = 0; x < activeUrlQr.size; ++x) {
-                    if (activeUrlQr.at(x, y)) {
-                        canvas.drawRect(ox + x * cell, oy + y * cell, cell, cell, {12, 16, 24, 255});
-                    }
-                }
-            }
-        }
+        drawOverlayQr(activeUrlQr);
 
         float rx = 210.0f;
         canvas.drawText(rx, 36, 0.46f, th.info, "Scan with Phone");
@@ -449,18 +429,7 @@ int main(int argc, char** argv) {
         canvas.drawRect(0, 0, BOTTOM_SCREEN_W, 20, th.surface);
         canvas.drawText(10, 5, 0.42f, th.info, "LINK HANDOFF");
 
-        auto drawBtn = [&](Rect r, const std::string& label, Color bg) {
-            canvas.drawRoundedRect(r.x, r.y, r.w, r.h, 5.0f, bg);
-            float tw = canvas.measureTextWidth(label, 0.42f);
-            canvas.drawText(r.x + (r.w - tw) * 0.5f, r.y + 8.0f, 0.42f, th.textPrimary, label);
-        };
-
-#ifdef __3DS__
-        drawBtn({16, 54, 288, 36}, "Open in 3DS Browser (Limited TLS)", th.primary);
-#else
-        drawBtn({16, 54, 288, 36}, "Open in System Browser", th.primary);
-#endif
-        drawBtn({16, 112, 288, 36}, "Back to OpenUI [B]", th.secondary);
+        drawButtons(canvas, th, urlButtons(), 0.42f, 8.0f);
         canvas.endFrame();
     };
 
@@ -573,23 +542,20 @@ int main(int argc, char** argv) {
             if (input.keysDown & InputState::BTN_B) {
                 urlOverlay = false;
             }
-            if (input.touchUp) {
-                Rect bOpen{16, 54, 288, 36};
-                Rect bBack{16, 112, 288, 36};
-                if (bOpen.contains(input.touchX, input.touchY)) {
+            int hit = hitButton(urlButtons(), input);
+            if (hit == kUrlOpen) {
 #if defined(__APPLE__) && !defined(__3DS__)
-                    lastToast = openui3ds::openInBrowser(activeUrl) ? "Opened in browser" : "Can't open that link";
+                lastToast = openui3ds::openInBrowser(activeUrl) ? "Opened in browser" : "Can't open that link";
 #elif defined(__3DS__)
-                    // Launch Nintendo 3DS Internet Browser applet (NS_APPID_WEB)
-                    u8 buf[0x400];
-                    std::memset(buf, 0, sizeof(buf));
-                    std::strncpy(reinterpret_cast<char*>(buf), activeUrl.c_str(), sizeof(buf) - 1);
-                    aptLaunchLibraryApplet(APPID_WEB, buf, sizeof(buf), 0);
+                // Launch Nintendo 3DS Internet Browser applet (NS_APPID_WEB)
+                u8 buf[0x400];
+                std::memset(buf, 0, sizeof(buf));
+                std::strncpy(reinterpret_cast<char*>(buf), activeUrl.c_str(), sizeof(buf) - 1);
+                aptLaunchLibraryApplet(APPID_WEB, buf, sizeof(buf), 0);
 #endif
-                    urlOverlay = false;
-                } else if (bBack.contains(input.touchX, input.touchY)) {
-                    urlOverlay = false;
-                }
+                urlOverlay = false;
+            } else if (hit == kUrlBack) {
+                urlOverlay = false;
             }
             renderUrlOverlay();
             continue;
@@ -606,51 +572,46 @@ int main(int argc, char** argv) {
                 llmHost.cancelLogin();
                 loginOverlay = false;
             }
-            if (input.touchUp) {
-                Rect b1{16, 36,  288, 32};
-                Rect b2{16, 78,  288, 32};
-                Rect b3{16, 120, 288, 32};
-                Rect b4{16, 178, 288, 34};
-                if (b1.contains(input.touchX, input.touchY)) {
-                    if (llmHost.isSignedInWithChatGPT()) {
-                        if (llmHost.availableModels().empty()) llmHost.fetchAvailableModels();
-                        else llmHost.selectNextModel();
-                    } else {
-                        std::string code;
-                        if (canvas.openKeyboard("Paste OAuth code or callback URL", "", code) && !code.empty()) {
-                            if (llmHost.submitManualOAuthCode(code)) {
-                                llmHost.fetchAvailableModels();
-                                loginOverlay = false;
-                                lastToast = "Signed in with ChatGPT!";
-                            }
-                        }
-                    }
-                } else if (b2.contains(input.touchX, input.touchY)) {
-                    if (llmHost.isSignedInWithChatGPT()) {
-                        llmHost.fetchAvailableModels();
-                    } else {
-                        std::string cid = llmHost.clientId();
-                        if (canvas.openKeyboard("OpenAI OAuth Client ID", cid, cid) && !cid.empty()) {
-                            llmHost.setClientId(cid);
-                            llmHost.startChatGPTLogin();
-                        }
-                    }
-                } else if (b3.contains(input.touchX, input.touchY)) {
-                    if (llmHost.isSignedInWithChatGPT()) {
-                        llmHost.signOut();
-                        lastToast = "Signed out";
-                    } else {
-                        std::string key = llmHost.apiKey();
-                        if (canvas.openKeyboard("OpenAI API Key (sk-...)", key, key)) {
-                            llmHost.setApiKey(key);
+            int hit = hitButton(signInButtons(), input);
+            if (hit == kSignInPrimary) {
+                if (llmHost.isSignedInWithChatGPT()) {
+                    if (llmHost.availableModels().empty()) llmHost.fetchAvailableModels();
+                    else llmHost.selectNextModel();
+                } else {
+                    std::string code;
+                    if (canvas.openKeyboard("Paste OAuth code or callback URL", "", code) && !code.empty()) {
+                        if (llmHost.submitManualOAuthCode(code)) {
+                            llmHost.fetchAvailableModels();
                             loginOverlay = false;
-                            lastToast = "Saved API Key";
+                            lastToast = "Signed in with ChatGPT!";
                         }
                     }
-                } else if (b4.contains(input.touchX, input.touchY)) {
-                    llmHost.cancelLogin();
-                    loginOverlay = false;
                 }
+            } else if (hit == kSignInSecond) {
+                if (llmHost.isSignedInWithChatGPT()) {
+                    llmHost.fetchAvailableModels();
+                } else {
+                    std::string cid = llmHost.clientId();
+                    if (canvas.openKeyboard("OpenAI OAuth Client ID", cid, cid) && !cid.empty()) {
+                        llmHost.setClientId(cid);
+                        llmHost.startChatGPTLogin();
+                    }
+                }
+            } else if (hit == kSignInThird) {
+                if (llmHost.isSignedInWithChatGPT()) {
+                    llmHost.signOut();
+                    lastToast = "Signed out";
+                } else {
+                    std::string key = llmHost.apiKey();
+                    if (canvas.openKeyboard("OpenAI API Key (sk-...)", key, key)) {
+                        llmHost.setApiKey(key);
+                        loginOverlay = false;
+                        lastToast = "Saved API Key";
+                    }
+                }
+            } else if (hit == kSignInBack) {
+                llmHost.cancelLogin();
+                loginOverlay = false;
             }
             renderSignInOverlay();
             continue;

@@ -1,8 +1,8 @@
 #include "openui3ds/image_cache.hpp"
 #include "openui3ds/stream_client.hpp"
+#include "openui3ds/version.hpp"
 
 #include <algorithm>
-#include <cstring>
 #include <curl/curl.h>
 #include <fstream>
 #include <sstream>
@@ -198,7 +198,7 @@ void ImageCache::startDownload(const std::string& src, Entry& e) {
     curl_easy_setopt(easy, CURLOPT_TIMEOUT, 40L);
     curl_easy_setopt(easy, CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(easy, CURLOPT_ACCEPT_ENCODING, "");
-    curl_easy_setopt(easy, CURLOPT_USERAGENT, "OpenUI-3DS/1.2 (+https://github.com/spjoes/openui-3ds)");
+    curl_easy_setopt(easy, CURLOPT_USERAGENT, OPENUI3DS_USER_AGENT);
     // Ask for formats we can decode; servers that negotiate (CDNs) then skip WebP and AVIF.
     static curl_slist* acceptHeader = curl_slist_append(nullptr, "Accept: image/jpeg,image/png,image/gif,image/bmp;q=0.9,*/*;q=0.1");
     curl_easy_setopt(easy, CURLOPT_HTTPHEADER, acceptHeader);
@@ -206,7 +206,6 @@ void ImageCache::startDownload(const std::string& src, Entry& e) {
     curl_multi_add_handle(multi_, easy);
     e.easy = easy;
     e.queued = false;
-    e.downloading = true;
     ++activeDownloads_;
 }
 
@@ -240,7 +239,6 @@ void ImageCache::pumpDownloads() {
             curl_multi_remove_handle(multi_, easy);
             curl_easy_cleanup(easy);
             e.easy = nullptr;
-            e.downloading = false;
             --activeDownloads_;
             if (res == CURLE_WRITE_ERROR && e.bytes.size() >= MAX_DOWNLOAD_BYTES / 2) {
                 fail(e, "Image too large");
@@ -254,8 +252,7 @@ void ImageCache::pumpDownloads() {
     }
 }
 
-void ImageCache::decode(const std::string& src, Entry& e, Canvas& canvas) {
-    (void)src;
+void ImageCache::decode(Entry& e, Canvas& canvas) {
     e.needsDecode = false;
     const auto* data = reinterpret_cast<const stbi_uc*>(e.bytes.data());
     int len = static_cast<int>(e.bytes.size());
@@ -314,7 +311,7 @@ void ImageCache::update(Canvas& canvas) {
     // Decode one image per frame so a burst of images doesn't stall a single frame for long.
     for (auto& kv : entries_) {
         if (kv.second.needsDecode) {
-            decode(kv.first, kv.second, canvas);
+            decode(kv.second, canvas);
             break;
         }
     }

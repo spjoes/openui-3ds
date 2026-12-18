@@ -21,7 +21,6 @@ using Object = std::vector<std::pair<std::string, Value>>; // Insertion-ordered 
 struct ActionCall {
     std::string name; // Without '@', e.g., "ToAssistant", "OpenUrl", "Set", "Reset", "Run", or custom
     std::vector<Value> args;
-    std::vector<std::string> rawTargets; // For @Set, @Reset, @Run deferred targets
 };
 
 struct ActionList {
@@ -130,15 +129,15 @@ struct Value {
 
     // Ordered object helpers
     const Value* getField(const std::string& key) const;
-    Value* getFieldMut(const std::string& key);
     void setField(const std::string& key, Value val);
-    bool hasField(const std::string& key) const;
 
     // Component prop helpers
     const Value* getProp(const std::string& key) const;
     std::string getPropString(const std::string& key, const std::string& fallback = "") const;
     double getPropNumber(const std::string& key, double fallback = 0.0) const;
     bool getPropBool(const std::string& key, bool fallback = false) const;
+    // The prop's elements when it is an array, else nullptr
+    const Array* getPropArray(const std::string& key) const;
 
     // ECMA-262 compatible coercions (spec/language.md section 3.1)
     double toNumber() const;
@@ -155,8 +154,13 @@ struct Value {
 double jsStringToNumber(const std::string& s, bool* outIsNaN = nullptr);
 std::string jsNumberToString(double n);
 bool jsLooseEquals(const Value& a, const Value& b);
-bool jsStrictEquals(const Value& a, const Value& b);
 std::string escapeJsonString(const std::string& s);
+
+// Decodes a \uXXXX escape whose hex digits start at s[pos] (just after "\u"), appending the
+// character to out as UTF-8. A high surrogate followed by a \uXXXX low surrogate is combined
+// into one code point; an unpaired surrogate becomes U+FFFD. Returns how many characters were
+// read from pos (4, or 10 for a pair), or 0 if s[pos..pos+3] aren't four hex digits.
+size_t decodeUnicodeEscape(const std::string& s, size_t pos, std::string& out);
 
 // Minimal self-contained JSON parser (used for tool results, LibrarySpec, conformance fixtures, SSE chunks)
 bool parseJson(const std::string& text, Value& out, std::string* errOut = nullptr);

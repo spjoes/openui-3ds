@@ -7,7 +7,6 @@ namespace openui3ds {
 
 struct DemoProgram {
     std::string name;
-    std::string subtitle;
     std::string source;
     std::string patchSource; // Optional incremental edit patch demo
 };
@@ -17,7 +16,6 @@ inline std::vector<DemoProgram> getShowcaseDemos() {
         // 1. Stereoscopic 3D Analytics Dashboard
         {
             "3D Analytics",
-            "Slide 3D depth! Charts & KPIs react live to $boost",
             R"OUI(root = Stack([hdr, kpis, controls, barChart, pieChart])
 hdr = Header("3DS Telemetry Studio", "Native OpenUI Lang + Stereoscopic 3D")
 $boost = 100
@@ -41,7 +39,6 @@ weeks = ["W1", "W2", "W3", "W4"]
         // 2. Reactive Support Dashboard with Query, Mutation, @Filter, @Sort, @Each
         {
             "Live Queries",
-            "Reactive @Filter/@Sort/@Each + Query & Mutation tools",
             R"OUI($status = "open"
 $urgentOnly = false
 tickets = Query("listTickets", {status: $status}, {rows: []})
@@ -61,7 +58,6 @@ actions = Buttons([Button("Resolve Top", Action([@Run(resolveMut), @Run(tickets)
         // 3. Interactive Form with 9 Validation Rules + Native 3DS swkbd
         {
             "3DS Form + swkbd",
-            "Tap Inputs to open native 3DS keyboard & test validation",
             R"OUI($name = ""
 $email = ""
 $plan = "pro"
@@ -82,7 +78,6 @@ clearBtn = Button("Clear", @Reset($name, $email, $plan), "secondary")
         // 4. Tabs, LineChart, Table & CodeBlock Showcase
         {
             "Components",
-            "Tabs, LineChart, Table, ProgressBar, TagBlock & Code",
             R"OUI($tab = "charts"
 root = Stack([hdr, tabs])
 hdr = Header("OpenUI 3DS Catalog", "3DS-specific components")
@@ -103,7 +98,6 @@ callout = Callout("success", "100% Native", "No browser, no WebView, no JS engin
         // 5. Official openuiLibrary signatures, unchanged from the web renderer
         {
             "Standard Library",
-            "openuiLibrary components: charts, Steps, RadioGroup, CheckBoxGroup",
             R"OUI(root = Stack([title, kpis, tabs, prefs])
 title = TextContent("OpenUI standard library", "large-heavy")
 kpis = Stack([Stat("Spec fixtures", "59/59", "pass", "up"), Stat("Frame time", "4 ms", "-1 ms", "up")], "row")
@@ -131,7 +125,6 @@ btns = Buttons([Button("Save", @ToAssistant("Save my preferences"), "primary"), 
         // 6. Live On-Device 3DS Hardware Telemetry via OpenUI 1.0 Query(..., refreshSeconds)
         {
             "3DS Hardware",
-            "Live Query(\"3ds_hardware\", {}, ..., 1) + Gyro 3D Parallax",
             R"OUI(hw = Query("3ds_hardware", {}, {platform: "Nintendo 3DS", batteryPercent: 0, charging: false, wifiLevel: 0, slider3D: 0, accelX: 0, accelY: 0, uptimeSeconds: 0}, 1)
 root = Stack([hdr, kpis, bars, tiltInfo, actions])
 hdr = Header("3DS Hardware Live", hw.platform + " | OpenUI 1.0 Query Timer")
@@ -146,7 +139,6 @@ actions = Card([Buttons([Button("Refresh Now", @Run(hw), "primary"), Button("Ask
         // 7. Images, Markdown, Carousel, DatePicker and Modal
         {
             "Trip Planner",
-            "Images over Wi-Fi, Markdown, Carousel, DatePicker, Modal",
             R"OUI(root = Stack([hdr, photos, plan, booking, confirm])
 hdr = Header("Bavaria in Winter", "Two days, mostly on foot")
 photos = Carousel([[ImageBlock("https://picsum.photos/id/1040/800/450", "Neuschwanstein Castle"), TextContent("**Day 1.** Neuschwanstein before the crowds, then Füssen.")], [ImageBlock("https://picsum.photos/id/1047/800/450", "Old town alley"), TextContent("**Day 2.** Munich old town and the Christmas market.")], [TextContent("## Packing\n- Layers, it's *cold*\n- A Bayern-Ticket for the trains\n- Cash for small shops")]])

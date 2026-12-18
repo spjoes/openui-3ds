@@ -1,10 +1,10 @@
 #include "openui3ds/stream_client.hpp"
+#include "openui3ds/version.hpp"
 
 #include "openui/value.hpp"
 
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
 #include <curl/curl.h>
 #include <fstream>
 
@@ -98,18 +98,18 @@ void applyTlsOptions(CURL* easy) {
     // 3ds-mbedtls has no CA store of its own. Luma3DS and the Homebrew Menu (2.4.2+) ship
     // Mozilla's bundle at sdmc:/config/ssl/cacert.pem for curl-based homebrew, so use that,
     // or one placed in our own folder. Without either, HTTPS still works but unverified.
-    static const char* const kCaBundles[] = {
-        "sdmc:/config/ssl/cacert.pem",
-        "sdmc:/3ds/openui3ds/cacert.pem",
-    };
-    for (const char* path : kCaBundles) {
-        std::ifstream caCheck(path);
-        if (caCheck.good()) {
-            curl_easy_setopt(easy, CURLOPT_CAINFO, path);
-            curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 1L);
-            curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 2L);
-            return;
+    // Checked once: the SD card doesn't change while the app runs.
+    static const char* const caBundle = []() -> const char* {
+        for (const char* path : {"sdmc:/config/ssl/cacert.pem", "sdmc:/3ds/openui3ds/cacert.pem"}) {
+            if (std::ifstream(path).good()) return path;
         }
+        return nullptr;
+    }();
+    if (caBundle) {
+        curl_easy_setopt(easy, CURLOPT_CAINFO, caBundle);
+        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 1L);
+        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 2L);
+        return;
     }
     curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 0L);
@@ -278,7 +278,7 @@ bool HttpStreamClient::startPost(const std::string& url, const std::string& json
     curl_easy_setopt(easy_, CURLOPT_CONNECTTIMEOUT, 15L);
     curl_easy_setopt(easy_, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(easy_, CURLOPT_LOW_SPEED_TIME, 30L);
-    curl_easy_setopt(easy_, CURLOPT_USERAGENT, "OpenUI-3DS/1.0");
+    curl_easy_setopt(easy_, CURLOPT_USERAGENT, OPENUI3DS_USER_AGENT);
 
     applyTlsOptions(easy_);
 

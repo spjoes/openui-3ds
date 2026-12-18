@@ -1,11 +1,11 @@
 #include "openui3ds/llm_host.hpp"
 #include "openui3ds/stream_client.hpp"
+#include "openui3ds/version.hpp"
 
 #include "openui/lexer.hpp"
 #include "openui/value.hpp"
 #include "openui3ds/voice.hpp"
 
-#include <algorithm>
 #include <cstdlib>
 #include <ctime>
 #include <curl/curl.h>
@@ -150,7 +150,7 @@ bool LLMHost::fetchAvailableModels() {
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, &modelsWriteCb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &resp);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "OpenUI-3DS/1.0");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, OPENUI3DS_USER_AGENT);
     applyTlsOptions(curl);
 
     CURLcode res = curl_easy_perform(curl);

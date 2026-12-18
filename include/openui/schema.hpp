@@ -28,11 +28,7 @@ struct PropSchema {
     std::vector<std::string> enumValues;
     bool hasDefault = false;
     Value defaultValue;
-    // For arrays: item type & whether items are component-only slots
-    PropType itemType = PropType::Any;
-    bool itemComponentOnly = false;
-    std::vector<std::string> allowedComponentRefs;
-    bool componentOnly = false;
+    bool itemComponentOnly = false; // an array whose items must be components
 };
 
 struct ComponentSchema {
@@ -48,21 +44,16 @@ using CustomFunctionImpl = std::function<Value(const Object& params, std::string
 
 struct FunctionSchema {
     std::string name;
-    std::string description;
     std::vector<PropSchema> params;
-    PropType returnType = PropType::Any;
     CustomFunctionImpl impl;
 };
 
 struct ActionSchema {
     std::string name;
-    std::string description;
     std::vector<PropSchema> params;
 };
 
 struct LibrarySpec {
-    std::string id = "openui3ds";
-    std::string version = "1.0.0";
     std::string rootComponent = "Stack";
 
     std::vector<std::string> componentOrder;
@@ -92,6 +83,5 @@ LibrarySpec createStandard3DSLibrary();
 // Built-in reserved name checks
 bool isBuiltinFunction(const std::string& name);
 bool isBuiltinAction(const std::string& name);
-bool isReservedForm(const std::string& name);
 
 } // namespace openui
