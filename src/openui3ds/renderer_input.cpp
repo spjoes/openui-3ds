@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace openui3ds {
 
@@ -14,6 +15,13 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
     float botViewH = BOTTOM_SCREEN_H - HEADER_H - DOCK_H - 8.0f;
     float maxTopScroll = std::max(0.0f, metrics_.contentHeightTop - topViewH);
     float maxBotScroll = std::max(0.0f, metrics_.contentHeightBottom - botViewH);
+
+    // B closes the calendar or the open Modal
+    if ((input.keysDown & InputState::BTN_B) &&
+        (datePicker_.open || !activeModalId_.empty() || !activeModalBinding_.empty())) {
+        dismissOverlay(session);
+        return;
+    }
 
     // Circle Pad always smoothly scrolls the Top Screen (Display Stage)
     if (std::fabs(input.circleY) > 0.15f) {
@@ -204,6 +212,35 @@ void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& sessi
             next = std::clamp(next, minV, maxV);
             if (!w.bindingState.empty()) session.setState(w.bindingState, openui::Value::makeNumber(next));
             if (!w.fieldName.empty()) session.setFormField(w.formName, w.fieldName, openui::Value::makeNumber(next), "slider");
+            break;
+        }
+        case InteractiveWidget::Kind::DatePicker:
+            openDatePicker(w, session);
+            break;
+        case InteractiveWidget::Kind::DateCell:
+            pickDate(w.extraData.toDisplayString(), session);
+            break;
+        case InteractiveWidget::Kind::DateNav: {
+            int m = datePicker_.month + static_cast<int>(w.extraData.toNumber());
+            if (m < 1) { m = 12; datePicker_.year -= 1; }
+            if (m > 12) { m = 1; datePicker_.year += 1; }
+            datePicker_.month = m;
+            break;
+        }
+        case InteractiveWidget::Kind::Dismiss:
+            dismissOverlay(session);
+            break;
+        case InteractiveWidget::Kind::CarouselNav: {
+            int count = static_cast<int>(w.extraData.getField("count") ? w.extraData.getField("count")->toNumber() : 0.0);
+            int delta = static_cast<int>(w.extraData.getField("delta") ? w.extraData.getField("delta")->toNumber() : 0.0);
+            if (count <= 0) break;
+            auto it = localTabState_.find(w.id);
+            int cur = (it == localTabState_.end()) ? 0 : std::atoi(it->second.c_str());
+            const openui::Value* index = w.extraData.getField("index");
+            int next = (delta == 0 && index) ? static_cast<int>(index->toNumber())
+                                             : ((cur + delta) % count + count) % count;
+            localTabState_[w.id] = std::to_string(next);
+            topScrollY_ = 0.0f;
             break;
         }
         case InteractiveWidget::Kind::Tab: {

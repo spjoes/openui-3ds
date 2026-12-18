@@ -18,7 +18,9 @@ bool Citro2DCanvas::init() {
     gfxSet3D(true); // Enable hardware stereoscopic 3D on the Top Screen
 
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) return false;
-    if (!C2D_Init(C2D_DEFAULT_MAX_OBJECTS)) {
+    // Citro2D has one vertex buffer per frame, shared by both eyes and the bottom screen.
+    // Each glyph is one object, so text-heavy pages in 3D outgrow the 4096 default.
+    if (!C2D_Init(MAX_OBJECTS)) {
         C3D_Fini();
         return false;
     }
@@ -28,16 +30,26 @@ bool Citro2DCanvas::init() {
     topRight_ = C2D_CreateScreenTarget(GFX_TOP, GFX_RIGHT);
     bottom_   = C2D_CreateScreenTarget(GFX_BOTTOM, GFX_LEFT);
 
-    dynamicBuf_ = C2D_TextBufNew(8192);
-    initialized_ = (topLeft_ && topRight_ && bottom_ && dynamicBuf_);
+    dynamicBuf_ = C2D_TextBufNew(MAX_OBJECTS);
+    measureBuf_ = C2D_TextBufNew(4096);
+    initialized_ = (topLeft_ && topRight_ && bottom_ && dynamicBuf_ && measureBuf_);
     return initialized_;
 }
 
 void Citro2DCanvas::shutdown() {
     if (!initialized_) return;
+    for (auto& kv : textures_) {
+        C3D_TexDelete(&kv.second->tex);
+        delete kv.second;
+    }
+    textures_.clear();
     if (dynamicBuf_) {
         C2D_TextBufDelete(dynamicBuf_);
         dynamicBuf_ = nullptr;
+    }
+    if (measureBuf_) {
+        C2D_TextBufDelete(measureBuf_);
+        measureBuf_ = nullptr;
     }
     C2D_Fini();
     C3D_Fini();
@@ -100,8 +112,18 @@ void Citro2DCanvas::pollInput(InputState& out) {
     out.slider3D = osGet3DSliderState();
 }
 
+// C2D_DrawText doesn't check for room in the vertex buffer: once it's full, glyphs are
+// written past its end and corrupt the indices of things drawn earlier in the frame
+// (letters vanishing from the headers). Count objects ourselves and skip what won't fit.
+bool Citro2DCanvas::reserve(size_t objects) {
+    if (objectsThisFrame_ + objects > MAX_OBJECTS) return false;
+    objectsThisFrame_ += objects;
+    return true;
+}
+
 void Citro2DCanvas::beginFrame() {
     C2D_TextBufClear(dynamicBuf_);
+    objectsThisFrame_ = 0;
     C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 }
 
@@ -120,10 +142,12 @@ void Citro2DCanvas::endFrame() {
 }
 
 void Citro2DCanvas::drawRect(float x, float y, float w, float h, Color color, float depth) {
+    if (!reserve(1)) return;
     C2D_DrawRectSolid(shiftX(x, depth), shiftY(y, depth), 0.5f, w, h, color.toC2D());
 }
 
 void Citro2DCanvas::drawRectOutline(float x, float y, float w, float h, float thickness, Color color, float depth) {
+    if (!reserve(4)) return;
     float sx = shiftX(x, depth);
     float sy = shiftY(y, depth);
     u32 c = color.toC2D();
@@ -134,16 +158,19 @@ void Citro2DCanvas::drawRectOutline(float x, float y, float w, float h, float th
 }
 
 void Citro2DCanvas::drawLine(float x1, float y1, float x2, float y2, float thickness, Color color, float depth) {
+    if (!reserve(1)) return;
     C2D_DrawLine(shiftX(x1, depth), shiftY(y1, depth), color.toC2D(),
                  shiftX(x2, depth), shiftY(y2, depth), color.toC2D(),
                  thickness, 0.5f);
 }
 
 void Citro2DCanvas::drawCircle(float cx, float cy, float radius, Color color, float depth) {
+    if (!reserve(1)) return;
     C2D_DrawCircleSolid(shiftX(cx, depth), shiftY(cy, depth), 0.5f, radius, color.toC2D());
 }
 
 void Citro2DCanvas::drawTriangle(float x0, float y0, float x1, float y1, float x2, float y2, Color color, float depth) {
+    if (!reserve(1)) return;
     u32 c = color.toC2D();
     C2D_DrawTriangle(shiftX(x0, depth), shiftY(y0, depth), c,
                      shiftX(x1, depth), shiftY(y1, depth), c,
@@ -152,8 +179,11 @@ void Citro2DCanvas::drawTriangle(float x0, float y0, float x1, float y1, float x
 
 float Citro2DCanvas::measureTextWidth(const std::string& text, float scale) {
     if (text.empty()) return 0.0f;
+    // Measuring happens many times per frame (layout, truncation), so it gets its own
+    // buffer and never eats into the glyphs available for drawing.
+    C2D_TextBufClear(measureBuf_);
     C2D_Text t;
-    C2D_TextParse(&t, dynamicBuf_, text.c_str());
+    C2D_TextParse(&t, measureBuf_, text.c_str());
     float w = 0.0f, h = 0.0f;
     C2D_TextGetDimensions(&t, scale, scale, &w, &h);
     return w;
@@ -167,8 +197,66 @@ void Citro2DCanvas::drawText(float x, float y, float scale, Color color, const s
     if (text.empty()) return;
     C2D_Text t;
     C2D_TextParse(&t, dynamicBuf_, text.c_str());
+    if (t.end <= t.begin || !reserve(t.end - t.begin)) return;
     C2D_TextOptimize(&t);
     C2D_DrawText(&t, C2D_WithColor, shiftX(x, depth), shiftY(y, depth), 0.5f, scale, scale, color.toC2D());
+}
+
+uint32_t Citro2DCanvas::createTexture(const uint8_t* rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0 || w > 1024 || h > 1024) return 0;
+    // GPU textures are power-of-two sized (min 8) and stored in 8x8 Morton-order tiles.
+    auto pow2 = [](int v) { int p = 8; while (p < v) p <<= 1; return p; };
+    int tw = pow2(w), th = pow2(h);
+    auto* t = new Texture();
+    if (!C3D_TexInit(&t->tex, static_cast<u16>(tw), static_cast<u16>(th), GPU_RGBA8)) {
+        delete t;
+        return 0;
+    }
+    C3D_TexSetFilter(&t->tex, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(&t->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    auto* dst = static_cast<u8*>(t->tex.data);
+    std::memset(dst, 0, static_cast<size_t>(tw) * static_cast<size_t>(th) * 4u);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            u32 ux = static_cast<u32>(x), uy = static_cast<u32>(y);
+            u32 tile = ((uy >> 3) * (static_cast<u32>(tw) >> 3) + (ux >> 3)) << 6;
+            u32 morton = (ux & 1) | ((uy & 1) << 1) | ((ux & 2) << 1) | ((uy & 2) << 2) |
+                         ((ux & 4) << 2) | ((uy & 4) << 3);
+            const u8* s = rgba + (static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)) * 4u;
+            u8* d = dst + static_cast<size_t>(tile + morton) * 4u;
+            d[0] = s[3]; // GPU_RGBA8 is stored as ABGR bytes
+            d[1] = s[2];
+            d[2] = s[1];
+            d[3] = s[0];
+        }
+    }
+    C3D_TexFlush(&t->tex);
+    t->sub.width = static_cast<u16>(w);
+    t->sub.height = static_cast<u16>(h);
+    t->sub.left = 0.0f;
+    t->sub.top = 1.0f;
+    t->sub.right = static_cast<float>(w) / static_cast<float>(tw);
+    t->sub.bottom = 1.0f - static_cast<float>(h) / static_cast<float>(th);
+    uint32_t id = nextTextureId_++;
+    textures_[id] = t;
+    return id;
+}
+
+void Citro2DCanvas::destroyTexture(uint32_t id) {
+    auto it = textures_.find(id);
+    if (it == textures_.end()) return;
+    C3D_TexDelete(&it->second->tex);
+    delete it->second;
+    textures_.erase(it);
+}
+
+void Citro2DCanvas::drawTexture(uint32_t id, float x, float y, float w, float h, float depth) {
+    auto it = textures_.find(id);
+    if (it == textures_.end() || !reserve(1)) return;
+    Texture* t = it->second;
+    C2D_Image img{&t->tex, &t->sub};
+    C2D_DrawImageAt(img, shiftX(x, depth), shiftY(y, depth), 0.5f, nullptr,
+                    w / static_cast<float>(t->sub.width), h / static_cast<float>(t->sub.height));
 }
 
 void Citro2DCanvas::setClip(const Rect& r) {

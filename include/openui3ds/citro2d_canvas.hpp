@@ -9,6 +9,8 @@
 #include <citro2d.h>
 #include <citro3d.h>
 
+#include <unordered_map>
+
 namespace openui3ds {
 
 // Native Nintendo 3DS Canvas using libctru + Citro3D + Citro2D with hardware
@@ -37,6 +39,10 @@ public:
     float measureTextHeight(float scale) override;
     void drawText(float x, float y, float scale, Color color, const std::string& text, float depth = 0.0f) override;
 
+    uint32_t createTexture(const uint8_t* rgba, int w, int h) override;
+    void destroyTexture(uint32_t tex) override;
+    void drawTexture(uint32_t tex, float x, float y, float w, float h, float depth = 0.0f) override;
+
     void setClip(const Rect& r) override;
     void clearClip() override;
 
@@ -44,11 +50,25 @@ public:
     uint64_t nowMs() const override;
 
 private:
+    // Objects (quads) Citro2D can draw per frame. Indices are 16-bit, so 65536 vertices
+    // (16384 quads) is the ceiling.
+    static constexpr size_t MAX_OBJECTS = 16384;
+    bool reserve(size_t objects);
+    size_t objectsThisFrame_ = 0;
+
+    struct Texture {
+        C3D_Tex tex;
+        Tex3DS_SubTexture sub;
+    };
+    std::unordered_map<uint32_t, Texture*> textures_;
+    uint32_t nextTextureId_ = 1;
+
     bool initialized_ = false;
     C3D_RenderTarget* topLeft_ = nullptr;
     C3D_RenderTarget* topRight_ = nullptr;
     C3D_RenderTarget* bottom_ = nullptr;
     C2D_TextBuf dynamicBuf_ = nullptr;
+    C2D_TextBuf measureBuf_ = nullptr;
     ScreenTarget activeTarget_ = ScreenTarget::TopLeft;
     bool prevTouchHeld_ = false;
     float lastTouchX_ = 0.0f;

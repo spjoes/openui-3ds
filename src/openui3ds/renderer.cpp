@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
 
 namespace openui3ds {
@@ -40,6 +41,20 @@ void Renderer::resetView() {
     bottomScrollY_ = 0.0f;
     focusedIndex_ = 0;
     localTabState_.clear();
+    datePicker_ = DatePickerOverlay{};
+    dismissedModals_.clear();
+    activeModalId_.clear();
+    activeModalBinding_.clear();
+}
+
+size_t Renderer::resolveCarouselIndex(const openui::Value& carouselNode) const {
+    const openui::Value* slides = carouselNode.getProp("slides");
+    size_t count = (slides && slides->isArray() && slides->arrVal) ? slides->arrVal->size() : 0;
+    if (count == 0) return 0;
+    std::string key = "carousel:" + (carouselNode.compVal ? carouselNode.compVal->statementId : std::string());
+    auto it = localTabState_.find(key);
+    size_t idx = (it == localTabState_.end()) ? 0 : static_cast<size_t>(std::max(0, std::atoi(it->second.c_str())));
+    return std::min(idx, count - 1);
 }
 
 std::string Renderer::resolveActiveTab(const openui::Value& tabsNode, const openui::Session& session) const {
@@ -74,6 +89,14 @@ bool Renderer::hasContentForScreen(const openui::Value& node, const openui::Sess
     if (t == "DualScreen") {
         const openui::Value* branch = node.getProp(isTopScreen ? "top" : "bottom");
         return branch && branch->isArray() && branch->arrVal && !branch->arrVal->empty();
+    }
+    if (t == "Modal") return false; // drawn as an overlay once open, never in the page flow
+    if (t == "Carousel") {
+        // Slide arrows live on the touchscreen; the current slide routes like any content
+        if (!isTopScreen) return true;
+        const openui::Value* slides = node.getProp("slides");
+        if (!slides || !slides->isArray() || !slides->arrVal || slides->arrVal->empty()) return false;
+        return hasContentForScreen((*slides->arrVal)[resolveCarouselIndex(node)], session, true, false);
     }
     if (isInteractiveLeafType(t)) return !isTopScreen;
     if (isDisplayLeafType(t)) return isTopScreen;
@@ -179,6 +202,7 @@ void Renderer::renderFrame(Canvas& canvas, openui::Session& session, float slide
     metrics_.unknownComponents.clear();
 
     canvas.beginFrame();
+    images_.update(canvas); // after beginFrame: the GPU is done with last frame's textures
 
     // 1. Top Screen — Left Eye (Stereoscopic 3D Display Stage + Gyro Tilt Parallax)
     float parallax = slider3D * 1.4f;
@@ -340,6 +364,14 @@ void Renderer::renderTopPass(Canvas& canvas, openui::Session& session, ScreenTar
         usedH = 40.0f;
     }
 
+    // Overlays float above the page (and in front of it in 3D)
+    if (root.isComponent()) {
+        if (const openui::Value* modal = findOpenModal(root, session)) {
+            renderModalOverlay(canvas, session, *modal, true);
+        }
+    }
+    if (datePicker_.open) renderDatePickerOverlay(canvas, session, true);
+
     canvas.clearClip();
     canvas.setParallaxScale(0.0f);
 
@@ -437,6 +469,23 @@ void Renderer::renderBottomPass(Canvas& canvas, openui::Session& session) {
             ty += lh;
         }
         usedH = boxH + 16.0f;
+    }
+
+    // Overlays: only their own controls take input while they're open
+    activeModalId_.clear();
+    activeModalBinding_.clear();
+    if (root.isComponent()) {
+        if (const openui::Value* modal = findOpenModal(root, session)) {
+            activeModalId_ = modal->compVal->statementId;
+            const openui::Value* o = modal->getProp("open");
+            if (o && o->isBinding() && o->bindVal) activeModalBinding_ = o->bindVal->stateName;
+            widgets_.clear();
+            renderModalOverlay(canvas, session, *modal, false);
+        }
+    }
+    if (datePicker_.open) {
+        widgets_.clear();
+        renderDatePickerOverlay(canvas, session, false);
     }
 
     if (!widgets_.empty() && focusedIndex_ >= 0 && focusedIndex_ < static_cast<int>(widgets_.size())) {

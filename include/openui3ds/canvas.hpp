@@ -91,6 +91,14 @@ public:
     virtual float measureTextHeight(float scale) = 0;
     virtual void drawText(float x, float y, float scale, Color color, const std::string& text, float depth = 0.0f) = 0;
 
+    // Textures for decoded images (RGBA8, rows top to bottom). createTexture returns 0 when the
+    // backend can't make one. drawTexture stretches the whole texture into the given rectangle.
+    virtual uint32_t createTexture(const uint8_t* rgba, int w, int h) { (void)rgba; (void)w; (void)h; return 0; }
+    virtual void destroyTexture(uint32_t tex) { (void)tex; }
+    virtual void drawTexture(uint32_t tex, float x, float y, float w, float h, float depth = 0.0f) {
+        (void)tex; (void)x; (void)y; (void)w; (void)h; (void)depth;
+    }
+
     // Clipping region
     virtual void setClip(const Rect& r) = 0;
     virtual void clearClip() = 0;

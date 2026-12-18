@@ -1,4 +1,5 @@
-// Form controls for the bottom touchscreen: Form, FormControl, Buttons, Button, Input, Select, Switch, RadioGroup, Slider.
+// Form controls for the bottom touchscreen: Form, FormControl, Buttons, Button, Input, DatePicker, Select, Switch,
+// RadioGroup, Slider.
 #include "openui3ds/renderer.hpp"
 #include "renderer_internal.hpp"
 
@@ -152,6 +153,56 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, [[maybe_unused]] 
             widgets_.push_back(std::move(w));
         }
 
+        if (hasErr) {
+            canvas.drawText(x + 2.0f, y + h + 2.0f, 0.34f, theme_.danger, errIt->second, baseDepth);
+            h += 12.0f;
+        }
+        return h;
+    }
+
+    // --- DatePicker: a field that opens the calendar overlay ---
+    if (t == "DatePicker") {
+        std::string name = node.getPropString("name");
+        bool range = (node.getPropString("mode") == "range");
+        const openui::Value* valProp = node.getProp("value");
+        const openui::Value* rulesProp = node.getProp("rules");
+        openui::Value cur;
+        if (valProp && valProp->isBinding() && valProp->bindVal) cur = session.getState(valProp->bindVal->stateName);
+        else if (!name.empty()) cur = session.getFormField(enclosingForm, name);
+        if (cur.isNull() && valProp && !valProp->isBinding()) cur = *valProp;
+        if (rulesProp && !rulesProp->isNull() && !name.empty()) {
+            session.setFormField(enclosingForm, name, cur, "datepicker", *rulesProp);
+        }
+        std::string shown = describeDateValue(cur);
+        bool empty = shown.empty();
+        if (empty) shown = range ? "Pick a date range" : "Pick a date";
+
+        auto errIt = session.fieldErrors().find(name);
+        bool hasErr = (errIt != session.fieldErrors().end());
+        float h = 24.0f;
+        canvas.drawRoundedRect(x, y, maxW, h, 4.0f, {12, 16, 26, 255}, baseDepth);
+        canvas.drawRectOutline(x, y, maxW, h, 1.0f, hasErr ? theme_.danger : theme_.border, baseDepth);
+        // calendar icon
+        float ix = x + 6.0f, iy = y + 6.0f;
+        canvas.drawRect(ix, iy + 1.0f, 13.0f, 11.0f, theme_.info, baseDepth + 0.3f);
+        canvas.drawRect(ix + 1.0f, iy + 4.0f, 11.0f, 7.0f, Color{12, 16, 26, 255}, baseDepth + 0.3f);
+        canvas.drawRect(ix + 3.0f, iy - 1.0f, 2.0f, 3.0f, theme_.info, baseDepth + 0.3f);
+        canvas.drawRect(ix + 8.0f, iy - 1.0f, 2.0f, 3.0f, theme_.info, baseDepth + 0.3f);
+        canvas.drawText(x + 25.0f, y + 6.0f, 0.42f, empty ? theme_.textMuted : theme_.textPrimary,
+                        truncateText(canvas, shown, 0.42f, maxW - 31.0f), baseDepth + 0.3f);
+
+        if (collectHits) {
+            InteractiveWidget w;
+            w.kind = InteractiveWidget::Kind::DatePicker;
+            w.bounds = {x, y, maxW, h};
+            w.label = shown;
+            w.formName = enclosingForm;
+            w.fieldName = name;
+            w.extraData = openui::Value::makeString(range ? "range" : "single");
+            if (valProp && valProp->isBinding() && valProp->bindVal) w.bindingState = valProp->bindVal->stateName;
+            if (rulesProp) w.rules = *rulesProp;
+            widgets_.push_back(std::move(w));
+        }
         if (hasErr) {
             canvas.drawText(x + 2.0f, y + h + 2.0f, 0.34f, theme_.danger, errIt->second, baseDepth);
             h += 12.0f;

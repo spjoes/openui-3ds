@@ -71,8 +71,13 @@ static void appendExampleFiles(std::vector<DemoProgram>& demos, const std::strin
 
 int main(int argc, char** argv) {
     // Desktop flags: --demo <n|name>, --file <program.oui>, --inspector, --setup [step], --voice,
-    //                --screenshot <out.bmp>, --check-all
-    std::string argDemo, argFile, argShot;
+    //                --screenshot <out.bmp>, --shot-delay <ms>, --check-all,
+    //                --record <dir> <ms> (stream the demo and save a BMP every 50 ms, for GIFs),
+    //                --taps "x,y;x,y" (tap the touchscreen at these points before the screenshot)
+    std::string argDemo, argFile, argShot, argRecordDir;
+    int argShotDelayMs = 0;
+    int argRecordMs = 0;
+    std::vector<std::pair<float, float>> argTaps;
     bool argCheckAll = false;
     bool argInspector = false;
     bool argVoice = false;
@@ -82,6 +87,19 @@ int main(int argc, char** argv) {
         if (a == "--demo" && i + 1 < argc) argDemo = argv[++i];
         else if (a == "--file" && i + 1 < argc) argFile = argv[++i];
         else if (a == "--screenshot" && i + 1 < argc) argShot = argv[++i];
+        else if (a == "--shot-delay" && i + 1 < argc) argShotDelayMs = std::atoi(argv[++i]);
+        else if (a == "--record" && i + 2 < argc) { argRecordDir = argv[++i]; argRecordMs = std::atoi(argv[++i]); }
+        else if (a == "--taps" && i + 1 < argc) {
+            std::string list = argv[++i];
+            size_t pos = 0;
+            while (pos < list.size()) {
+                size_t end = list.find(';', pos);
+                if (end == std::string::npos) end = list.size();
+                float tx = 0, ty = 0;
+                if (std::sscanf(list.substr(pos, end - pos).c_str(), "%f,%f", &tx, &ty) == 2) argTaps.emplace_back(tx, ty);
+                pos = end + 1;
+            }
+        }
         else if (a == "--inspector") argInspector = true;
         else if (a == "--check-all") argCheckAll = true;
         else if (a == "--voice") argVoice = true;
@@ -453,6 +471,7 @@ int main(int argc, char** argv) {
         for (const auto& e : session.program().parseErrors) problems.push_back("parse " + e.code + ": " + e.message);
         for (const auto& e : session.lastEval().errors) problems.push_back(e.source + " " + e.code + ": " + e.message);
         for (const auto& u : renderer.metrics().unknownComponents) problems.push_back("no renderer for " + u);
+        for (const auto& im : renderer.imageProblems()) problems.push_back("image " + im);
         if (session.rootTree().isNull()) problems.push_back("nothing to render (no root)");
         return problems;
     };
@@ -469,7 +488,7 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < demos.size(); ++i) {
             loadDemo(i, false);
             renderer.renderFrame(canvas, session, 0.0f);
-            renderer.renderFrame(canvas, session, 1.0f);
+            for (int f = 0; f < 6; ++f) renderer.renderFrame(canvas, session, 1.0f); // lets local images decode
             auto problems = renderProblems();
             reportProblems(demos[i].name, problems);
             failed += problems.empty() ? 0 : 1;
@@ -482,6 +501,7 @@ int main(int argc, char** argv) {
             }
         }
         std::printf("render-check: %zu programs, %d failed\n", demos.size(), failed);
+        renderer.releaseResources(canvas);
         hardware.shutdown();
         canvas.shutdown();
         HttpStreamClient::shutdownNetwork();
@@ -492,10 +512,10 @@ int main(int argc, char** argv) {
 #endif
 
     // Start by streaming the first demo (or render it at once for a screenshot)
-    loadDemo(startDemo, argShot.empty());
+    loadDemo(startDemo, argShot.empty() || !argRecordDir.empty());
     if (argInspector) renderer.cycleBottomMode();
     if (argSetup >= 0) setup.open(argSetup);
-    else if (!llmHost.setupComplete() && argShot.empty()) setup.open();
+    else if (!llmHost.setupComplete() && argShot.empty() && argRecordDir.empty()) setup.open();
     if (argVoice) voice.begin();
     int frameCount = 0;
     (void)frameCount;
@@ -507,9 +527,39 @@ int main(int argc, char** argv) {
             break;
         }
 #ifndef __3DS__
-        if (!argShot.empty()) {
-            if (frameCount == 4) canvas.requestScreenshot(argShot);
-            else if (frameCount > 4 && !canvas.screenshotPending()) break;
+        if (!argRecordDir.empty()) {
+            static uint64_t recordStart = canvas.nowMs();
+            static int recordIndex = 0;
+            uint64_t elapsed = canvas.nowMs() - recordStart;
+            if (elapsed > static_cast<uint64_t>(argRecordMs)) break;
+            if (elapsed >= static_cast<uint64_t>(recordIndex) * 50u) {
+                char name[32];
+                std::snprintf(name, sizeof(name), "/frame%05d.bmp", recordIndex++);
+                canvas.requestScreenshot(argRecordDir + name);
+            }
+        } else if (!argShot.empty()) {
+            static uint64_t shotStart = canvas.nowMs();
+            static bool shotRequested = false;
+            // Scripted taps: press on one frame, release on the next, a few frames apart
+            static size_t tapIndex = 0;
+            if (tapIndex < argTaps.size() && frameCount >= 3 && frameCount % 3 != 0) {
+                input.touchX = argTaps[tapIndex].first;
+                input.touchY = argTaps[tapIndex].second;
+                if (frameCount % 3 == 1) {
+                    input.touchDown = input.touchHeld = true;
+                } else {
+                    input.touchUp = true;
+                    ++tapIndex;
+                }
+            }
+            if (!shotRequested) {
+                if (tapIndex >= argTaps.size() && frameCount >= 4 && canvas.nowMs() - shotStart >= static_cast<uint64_t>(argShotDelayMs)) {
+                    canvas.requestScreenshot(argShot);
+                    shotRequested = true;
+                }
+            } else if (!canvas.screenshotPending()) {
+                break;
+            }
             ++frameCount;
         }
 #endif
@@ -711,6 +761,7 @@ int main(int argc, char** argv) {
 #endif
 
     llmHost.cancel();
+    renderer.releaseResources(canvas);
     hardware.shutdown();
     canvas.shutdown();
     HttpStreamClient::shutdownNetwork();

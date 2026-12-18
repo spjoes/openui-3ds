@@ -4,6 +4,7 @@
 #include "openui/runtime.hpp"
 #include "openui/schema.hpp"
 #include "openui/value.hpp"
+#include "openui3ds/markdown.hpp"
 #include "openui3ds/normalize.hpp"
 
 #include <algorithm>
@@ -310,6 +311,33 @@ static void runNormalizeTests() {
     assert(typeOf(child(root, "children", 4)) == "Accordion");
     assert(child(child(root, "children", 4), "items", 0).getPropString("label") == "Section");
 
+    // Overlay and paging components keep their own types: Modal, Carousel, DatePicker
+    root = parseNormalized(
+        "root = Stack([m, car, f])\n"
+        "$open = false\n"
+        "m = Modal(\"Saved\", $open, [TextContent(\"Done\")], \"sm\")\n"
+        "car = Carousel([[TextContent(\"One\")], [TextContent(\"Two\"), TextContent(\"More\")], TextContent(\"Three\")], \"sunk\")\n"
+        "f = Form(\"trip\", Buttons([Button(\"Go\")]), [FormControl(\"When\", DatePicker(\"dates\", \"range\"))])\n");
+    const Value& modal = child(root, "children", 0);
+    assert(typeOf(modal) == "Modal" && modal.getPropString("title") == "Saved");
+    assert(modal.getProp("open") && modal.getProp("open")->isBinding());
+    assert(modal.getPropString("size") == "sm" && modal.getProp("children")->arrVal->size() == 1);
+    const Value& car = child(root, "children", 1);
+    assert(typeOf(car) == "Carousel" && car.getPropString("variant") == "sunk");
+    assert(car.getProp("slides")->arrVal->size() == 3);
+    assert(typeOf(child(car, "slides", 1)) == "Stack" && child(child(car, "slides", 1), "children", 1).isComponent());
+    assert(typeOf(child(car, "slides", 2)) == "Markdown");
+    const Value& dp = *child(child(root, "children", 2), "children", 0).getProp("input");
+    assert(typeOf(dp) == "DatePicker" && dp.getPropString("mode") == "range" && dp.getPropString("name") == "dates");
+
+    // TextContent and MarkDownRenderer keep their Markdown for the Markdown renderer
+    root = parseNormalized("root = Stack([TextContent(\"**Hi** there\", \"large\"), MarkDownRenderer(\"# T\", \"card\")])\n");
+    assert(typeOf(child(root, "children", 0)) == "Markdown");
+    assert(child(root, "children", 0).getPropString("text") == "**Hi** there");
+    assert(child(root, "children", 0).getPropString("size") == "large");
+    assert(typeOf(child(root, "children", 1)) == "Card");
+    assert(typeOf(child(child(root, "children", 1), "children", 0)) == "Markdown");
+
     // Framework-example components: Row(children), Card(title, children), Chart(type, ...)
     root = parseNormalized(
         "root = Stack([r, c])\n"
@@ -349,9 +377,62 @@ static void runNormalizeTests() {
     std::cout << "[Unit Tests] Normalization tests PASSED!\n";
 }
 
+static void testMarkdown() {
+    namespace md = openui3ds::md;
+    std::cout << "[Unit Tests] Markdown parser...\n";
+
+    auto spans = md::parseInline("a **bold** and *it* `code` [link](https://x.y) ~~old~~ snake_case_name");
+    auto find = [&](const std::string& text) -> const md::Span* {
+        for (const auto& sp : spans) if (sp.text == text) return &sp;
+        return nullptr;
+    };
+    assert(find("bold") && find("bold")->style == md::Bold);
+    assert(find("it") && find("it")->style == md::Italic);
+    assert(find("code") && find("code")->style == md::Code);
+    assert(find("link") && (find("link")->style & md::Link) && find("link")->url == "https://x.y");
+    assert(find("old") && find("old")->style == md::Strike);
+    assert(md::plainText(spans).find("snake_case_name") != std::string::npos); // no italics inside words
+
+    auto nested = md::parseInline("**bold *both***");
+    assert(nested.size() == 2 && nested[1].style == (md::Bold | md::Italic));
+    assert(md::plainText(md::parseInline("2 * 3 * 4")) == "2 * 3 * 4");
+    assert(md::plainText(md::parseInline("\\*not italic\\*")) == "*not italic*");
+
+    auto blocks = md::parse(
+        "# Title\n"
+        "Line one\nline two\n\n"
+        "- a\n  - nested\n* b\n"
+        "1. first\n2) second\n"
+        "> quoted\n> more\n"
+        "```cpp\nint x;\n```\n"
+        "---\n"
+        "| A | B |\n|---|:-:|\n| 1 | 2 |\n| 3 | 4 |\n");
+    std::vector<md::BlockType> types;
+    for (const auto& b : blocks) types.push_back(b.type);
+    using BT = md::BlockType;
+    std::vector<BT> want = {BT::Heading, BT::Paragraph, BT::Bullet, BT::Bullet, BT::Bullet,
+                            BT::Numbered, BT::Numbered, BT::Quote, BT::CodeBlock, BT::Rule, BT::Table};
+    assert(types == want);
+    assert(blocks[0].level == 1 && md::plainText(blocks[0].spans) == "Title");
+    assert(md::plainText(blocks[1].spans) == "Line one\nline two"); // single newline = line break
+    assert(blocks[3].level == 1);
+    assert(blocks[6].number == 2);
+    assert(md::plainText(blocks[7].spans) == "quoted\nmore");
+    assert(blocks[8].language == "cpp" && blocks[8].code == "int x;");
+    assert(blocks[10].rows.size() == 3 && blocks[10].rows[2].size() == 2);
+    assert(md::plainText(blocks[10].rows[2][1]) == "4");
+
+    // An unclosed fence (mid-stream) still renders what has arrived
+    auto streaming = md::parse("```\npartial");
+    assert(streaming.size() == 1 && streaming[0].code == "partial");
+
+    std::cout << "[Unit Tests] Markdown tests PASSED!\n";
+}
+
 int main(int argc, char** argv) {
     runUnitTests();
     runNormalizeTests();
+    testMarkdown();
 
     if (argc < 2) {
         std::cout << "Pass path to spec/fixtures/1.0 to run official conformance suite.\n";

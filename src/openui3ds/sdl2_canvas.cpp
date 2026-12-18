@@ -147,6 +147,8 @@ bool SDL2Canvas::init() {
 
 void SDL2Canvas::shutdown() {
     if (!initialized_) return;
+    for (auto& kv : textures_) SDL_DestroyTexture(kv.second);
+    textures_.clear();
     if (topLeftTex_) SDL_DestroyTexture(topLeftTex_);
     if (topRightTex_) SDL_DestroyTexture(topRightTex_);
     if (bottomTex_) SDL_DestroyTexture(bottomTex_);
@@ -418,6 +420,32 @@ void SDL2Canvas::drawText(float x, float y, float scale, Color color, const std:
     for (size_t i = 0; i < clean.size(); ++i) {
         drawGlyph5x7(sx + static_cast<float>(i) * advance, sy, px, color, clean[i]);
     }
+}
+
+uint32_t SDL2Canvas::createTexture(const uint8_t* rgba, int w, int h) {
+    if (!renderer_ || !rgba || w <= 0 || h <= 0) return 0;
+    SDL_Texture* tex = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (!tex) return 0;
+    SDL_UpdateTexture(tex, nullptr, rgba, w * 4);
+    SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(tex, SDL_ScaleModeLinear);
+    uint32_t id = nextTextureId_++;
+    textures_[id] = tex;
+    return id;
+}
+
+void SDL2Canvas::destroyTexture(uint32_t id) {
+    auto it = textures_.find(id);
+    if (it == textures_.end()) return;
+    SDL_DestroyTexture(it->second);
+    textures_.erase(it);
+}
+
+void SDL2Canvas::drawTexture(uint32_t id, float x, float y, float w, float h, float depth) {
+    auto it = textures_.find(id);
+    if (it == textures_.end()) return;
+    SDL_FRect dst{shiftX(x, depth), shiftY(y, depth), w, h};
+    SDL_RenderCopyF(renderer_, it->second, nullptr, &dst);
 }
 
 void SDL2Canvas::setClip(const Rect& r) {

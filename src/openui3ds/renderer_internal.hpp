@@ -19,15 +19,19 @@ constexpr float PI_F     = 3.14159265358979f;
 
 inline bool isInteractiveLeafType(const std::string& t) {
     return t == "Button" || t == "Buttons" || t == "Form" || t == "FormControl" ||
-           t == "Input" || t == "Select" || t == "Slider" || t == "Switch" || t == "RadioGroup";
+           t == "Input" || t == "Select" || t == "Slider" || t == "Switch" || t == "RadioGroup" ||
+           t == "DatePicker";
 }
+
+// "2026-12-20", or "2026-12-20 to 2026-12-24" for a {from, to} range (renderer_overlays.cpp)
+std::string describeDateValue(const openui::Value& v);
 
 inline bool isDisplayLeafType(const std::string& t) {
     return t == "Header" || t == "CardHeader" || t == "Text" || t == "TextContent" ||
            t == "Tag" || t == "TagBlock" || t == "Callout" || t == "Metric" ||
            t == "ProgressBar" || t == "CodeBlock" || t == "BarChart" || t == "LineChart" ||
            t == "PieChart" || t == "RadarChart" || t == "Table" || t == "Separator" || t == "Image" ||
-           t == "Steps";
+           t == "Steps" || t == "Markdown";
 }
 
 inline std::string resolveBindingOrValue(const openui::Session& session, const openui::Value* prop,

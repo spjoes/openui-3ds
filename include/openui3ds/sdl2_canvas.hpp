@@ -5,6 +5,7 @@
 #ifndef __3DS__
 #include <SDL.h>
 #include <string>
+#include <unordered_map>
 
 namespace openui3ds {
 
@@ -35,6 +36,10 @@ public:
     float measureTextHeight(float scale) override;
     void drawText(float x, float y, float scale, Color color, const std::string& text, float depth = 0.0f) override;
 
+    uint32_t createTexture(const uint8_t* rgba, int w, int h) override;
+    void destroyTexture(uint32_t tex) override;
+    void drawTexture(uint32_t tex, float x, float y, float w, float h, float depth = 0.0f) override;
+
     void setClip(const Rect& r) override;
     void clearClip() override;
 
@@ -61,6 +66,9 @@ private:
     bool prevMouseDown_ = false;
     float lastTouchX_ = 0.0f;
     float lastTouchY_ = 0.0f;
+
+    std::unordered_map<uint32_t, SDL_Texture*> textures_;
+    uint32_t nextTextureId_ = 1;
 
     void drawGlyph5x7(float x, float y, float pixelSize, Color color, char c);
 };

@@ -1,12 +1,18 @@
 # OpenUI 3DS
 
+Generative UI on a 2011 handheld. Ask a model a question and the answer streams in as a real interface across both screens of a Nintendo 3DS, with the top screen in stereoscopic 3D. Everything runs on the 3DS: the parser, the renderer and the HTTPS call to the model.
+
+![A dashboard streaming in on the 3DS top screen](docs/streaming.gif)
+
+**[Download the latest release](https://github.com/spjoes/openui-3ds/releases/latest)** (`openui3ds.3dsx`, for the Homebrew Launcher or Azahar).
+
 Native C++17 [OpenUI Lang 1.0](https://github.com/thesysdev/openui) parser, runtime, and Citro2D renderer for the Nintendo 3DS. No browser, WebView, or JavaScript engine. Built for the [Burn the Chat](https://www.burnthechat.com/) Renderer track.
 
 The repo is split into two libraries and a showcase app:
 
 - `libopenui` (`include/openui/`, `src/openui/`): platform-independent C++17 OpenUI Lang 1.0 lexer, streaming parser (`autoClose`, statement caching, `mergeStatements`), evaluator (all 14 `@` built-ins, ECMA-262 coercion, `$state`, forms, all 9 validation rules, `Query`/`Mutation`, error recovery). Passes **59/59** official OpenUI 1.0 conformance fixtures.
 - `libopenui3ds` (`include/openui3ds/`, `src/openui3ds/`): layout engine and renderer for 64 components (the official OpenUI `openuiLibrary` set plus 3DS additions) targeting Citro2D/Citro3D on 3DS (`#ifdef __3DS__`) and an SDL2 dual-screen simulator on macOS/Linux (`#ifndef __3DS__`).
-  The renderer is split by component family: `renderer_layout.cpp`, `renderer_content.cpp`, `renderer_charts.cpp` and `renderer_forms.cpp`, with screen passes in `renderer.cpp` and touch and button handling in `renderer_input.cpp`.
+  The renderer is split by component family: `renderer_layout.cpp`, `renderer_content.cpp`, `renderer_charts.cpp`, `renderer_forms.cpp` and `renderer_markdown.cpp`, with screen passes in `renderer.cpp`, Modal and calendar overlays in `renderer_overlays.cpp`, and touch and button handling in `renderer_input.cpp`. `image_cache.cpp` downloads and decodes images; `markdown.cpp` parses Markdown.
 - `app/`: homebrew app with 6 built-in offline demos, a first-run setup wizard, voice prompts, live progressive streaming playback, and direct HTTPS LLM streaming over 3DS Wi-Fi.
 
 ## Official component names
@@ -30,17 +36,17 @@ All 64 components in the library render on the 3DS:
 
 `Stack`, `Row`, `Card`, `CardHeader`, `InlineHeader`, `Header`, `Separator`, `Tabs`, `TabItem`, `Accordion`, `AccordionItem`, `Steps`, `StepsItem`, `Carousel`, `Modal`, `DualScreen`, `Text`, `TextContent`, `MarkDownRenderer`, `Label`, `Callout`, `TextCallout`, `CodeBlock`, `Image`, `ImageBlock`, `ImageGallery`, `Tag`, `TagBlock`, `ListBlock`, `ListItem`, `EntityList`, `Stat`, `Metric`, `ProgressBar`, `Table`, `Col`, `Chart`, `BarChart`, `HorizontalBarChart`, `LineChart`, `AreaChart`, `RadarChart`, `Series`, `PieChart`, `RadialChart`, `SingleStackedBarChart`, `Slice`, `Form`, `FormControl`, `Input`, `TextArea`, `DatePicker`, `Select`, `SelectItem`, `Slider`, `Switch`, `SwitchGroup`, `SwitchItem`, `CheckBoxGroup`, `CheckBoxItem`, `RadioGroup`, `RadioItem`, `Button`, `Buttons`.
 
-Most have their own renderer. These are drawn with a close native equivalent:
+Each one has a native renderer. Some work differently on two small screens:
 
 | Component | On the 3DS |
 |---|---|
-| `Modal` | An elevated card, shown while its `open` binding is true |
-| `Carousel` | Slides stacked vertically |
-| `Image`, `ImageBlock`, `ImageGallery` | A labelled placeholder per image. The app doesn't download or decode images. |
-| `DatePicker` | A text field with a `YYYY-MM-DD` hint that opens the keyboard |
-| `MarkDownRenderer` | Wrapped text. Links become buttons with a QR code; bold, italics and headings are dropped. |
+| `Image`, `ImageBlock`, `ImageGallery` | Downloaded over Wi-Fi in the background (or read from a `data:` URI or the SD card), decoded on the device with [stb_image](https://github.com/nothings/stb) and drawn as GPU textures. JPEG, PNG, GIF and BMP; not WebP or SVG. The alt text shows while an image loads or if it fails. |
+| `TextContent`, `MarkDownRenderer`, `Callout` | Markdown: headings, bullet and numbered lists, quotes, fenced code, tables, rules, and inline bold, italics, strikethrough, code and links. Links also become buttons with a QR code on the touchscreen. |
+| `Modal` | Dims the page and floats a dialog in front of it, on the top screen in 3D and on the touchscreen with its controls. X or B closes it. |
+| `Carousel` | One slide at a time on the top screen, with arrows and position dots on the touchscreen. |
+| `DatePicker` | A field that opens a month calendar on the touchscreen, while the top screen shows the selection. `range` mode stores `{from, to}`. |
 
-`make -f Makefile.host render-check` renders every built-in demo, every file in `examples/`, and [`tests/render/all-components.oui`](tests/render/all-components.oui) (which uses each component at least once) headless, with 3D on. It fails if a program has errors or any component falls back to the unknown-component placeholder. CI runs it on every push.
+`make -f Makefile.host render-check` renders every built-in demo, every file in `examples/`, and [`tests/render/all-components.oui`](tests/render/all-components.oui) (which uses each component at least once) headless, with 3D on, plus the Markdown and image tests in `tests/render/`. It fails if a program has errors, any component falls back to the unknown-component placeholder, or an image from a file or `data:` URI doesn't decode. CI runs it on every push.
 
 ## How it uses the 3DS
 
@@ -92,6 +98,9 @@ git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
 ./build/openui3ds_sim --file examples/sales-kpis.oui
 ./build/openui3ds_sim --demo 5 --screenshot out.bmp   # render once, save both screens
 ./build/openui3ds_sim --setup 3              # open the setup wizard at a step
+./build/openui3ds_sim --file examples/trip-planner.oui --screenshot out.bmp \
+  --shot-delay 5000 --taps "160,82;140,130"   # wait for images, tap the touchscreen first
+./build/openui3ds_sim --demo 1 --record frames/ 8000   # stream a demo, save a frame every 50 ms
 
 # Render-check every demo, example and tests/render/*.oui headless (what CI runs)
 make -f Makefile.host render-check
@@ -171,5 +180,10 @@ while (true) {
 ## Notes & Quirks
 
 - **TLS certificates on 3DS**: `3ds-mbedtls` has no system CA bundle. If you place a Mozilla `cacert.pem` at `sdmc:/3ds/openui3ds/cacert.pem`, peer verification is enabled automatically; otherwise it falls back to unverified TLS so HTTPS works out of the box.
+- **Images**: downloads are capped at 6 MB and 6 megapixels, decoded one per frame, and downscaled to at most 512 px on the long side. Up to 12 stay in texture memory; older ones are freed and reload if they come back on screen. Relative paths are read from `sdmc:/3ds/openui3ds/`.
 - **OAuth callback fallback**: If your router blocks phone-to-3DS traffic on port `1455` during Sign in with ChatGPT, tap **Paste Auth Code (`swkbd`)** on the bottom screen and paste the `code` parameter (or full redirect URL).
 - **Queries while streaming**: Per OpenUI Lang 1.0 (§4.6), `Query` statements render their default values while streaming and execute once the stream completes.
+
+## Third-party code
+
+`third_party/stb/stb_image.h` is [stb_image](https://github.com/nothings/stb) by Sean Barrett, public domain or MIT (see the end of the file).

@@ -21,6 +21,7 @@ CORE_SRCS := \
 
 RENDER_SRCS := \
 	src/openui3ds/canvas.cpp \
+	src/openui3ds/image_cache.cpp \
 	src/openui3ds/sdl2_canvas.cpp \
 	src/openui3ds/renderer.cpp \
 	src/openui3ds/renderer_layout.cpp \
@@ -28,6 +29,9 @@ RENDER_SRCS := \
 	src/openui3ds/renderer_charts.cpp \
 	src/openui3ds/renderer_forms.cpp \
 	src/openui3ds/renderer_input.cpp \
+	src/openui3ds/renderer_markdown.cpp \
+	src/openui3ds/renderer_overlays.cpp \
+	src/openui3ds/markdown.cpp \
 	src/openui3ds/hardware.cpp \
 	src/openui3ds/oauth.cpp \
 	src/openui3ds/llm_host.cpp \
@@ -55,8 +59,10 @@ $(BUILD)/libopenui.a: $(CORE_OBJS)
 test: $(BUILD)/test_conformance
 	./$(BUILD)/test_conformance
 
-$(BUILD)/test_conformance: $(CORE_OBJS) src/openui3ds/normalize.cpp tests/test_conformance.cpp | $(BUILD)
-	$(CXX) $(CXXFLAGS) $(CORE_OBJS) src/openui3ds/normalize.cpp tests/test_conformance.cpp -o $@
+TEST_SRCS := src/openui3ds/normalize.cpp src/openui3ds/markdown.cpp tests/test_conformance.cpp
+
+$(BUILD)/test_conformance: $(CORE_OBJS) $(TEST_SRCS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CORE_OBJS) $(TEST_SRCS) -o $@
 
 sim: $(BUILD)/openui3ds_sim
 

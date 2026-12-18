@@ -1,4 +1,4 @@
-// Layout containers: DualScreen, Stack, Card, ListBlock, ListItem/Row, Tabs, Accordion.
+// Layout containers: DualScreen, Stack, Card, ListBlock, ListItem/Row, Tabs, Accordion, Carousel.
 #include "openui3ds/renderer.hpp"
 #include "renderer_internal.hpp"
 
@@ -67,6 +67,75 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
             }
             return std::max(0.0f, cy - y - gap);
         }
+    }
+
+    // --- Carousel: one slide at a time on the top screen, arrows and dots on the touchscreen ---
+    if (t == "Carousel") {
+        const openui::Value* slides = node.getProp("slides");
+        if (!slides || !slides->isArray() || !slides->arrVal || slides->arrVal->empty()) return 0.0f;
+        size_t count = slides->arrVal->size();
+        size_t idx = resolveCarouselIndex(node);
+        const openui::Value& slide = (*slides->arrVal)[idx];
+        std::string key = "carousel:" + c.statementId;
+        bool sunk = (node.getPropString("variant") == "sunk");
+
+        if (isTopScreen) {
+            float pad = 8.0f, dotsH = 14.0f;
+            float innerW = maxW - pad * 2.0f;
+            float slideH = measureNodeHeight(canvas, session, slide, innerW, enclosingForm, true, false);
+            float h = slideH + pad * 2.0f + dotsH;
+            canvas.drawRoundedRect(x, y, maxW, h, 6.0f, sunk ? theme_.bgTop : theme_.surface, baseDepth);
+            canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+            renderNode(canvas, session, slide, x + pad, y + pad, innerW, baseDepth + 0.5f,
+                       enclosingForm, false, true, false);
+            float dy = y + h - dotsH * 0.5f - 2.0f;
+            float dotsW = static_cast<float>(count) * 10.0f;
+            float dx = x + (maxW - dotsW) * 0.5f + 5.0f;
+            for (size_t i = 0; i < count; ++i) {
+                bool on = (i == idx);
+                canvas.drawCircle(dx + static_cast<float>(i) * 10.0f, dy, on ? 3.0f : 2.0f,
+                                  on ? theme_.info : theme_.border, baseDepth + 0.5f);
+            }
+            return h;
+        }
+
+        // Bottom: [<]  2 / 5  [>]  then the slide's own controls, if any
+        float h = 24.0f;
+        float bw = 44.0f;
+        auto navButton = [&](float bx, int delta) {
+            bool left = delta < 0;
+            canvas.drawRoundedRect(bx, y, bw, h, 5.0f, theme_.surfaceAlt, baseDepth);
+            float cx = bx + bw * 0.5f, cy = y + h * 0.5f;
+            if (left) canvas.drawTriangle(cx + 4.0f, cy - 6.0f, cx + 4.0f, cy + 6.0f, cx - 5.0f, cy, theme_.textPrimary, baseDepth + 0.3f);
+            else canvas.drawTriangle(cx - 4.0f, cy - 6.0f, cx - 4.0f, cy + 6.0f, cx + 5.0f, cy, theme_.textPrimary, baseDepth + 0.3f);
+            if (collectHits) {
+                InteractiveWidget w;
+                w.kind = InteractiveWidget::Kind::CarouselNav;
+                w.bounds = {bx, y, bw, h};
+                w.id = key;
+                w.label = left ? "Previous slide" : "Next slide";
+                w.extraData = openui::Value::makeObject({{"delta", openui::Value::makeNumber(delta)},
+                                                         {"count", openui::Value::makeNumber(static_cast<double>(count))}});
+                widgets_.push_back(std::move(w));
+            }
+        };
+        navButton(x, -1);
+        navButton(x + maxW - bw, 1);
+        std::string pos = "Slide " + std::to_string(idx + 1) + " of " + std::to_string(count);
+        float pw = canvas.measureTextWidth(pos, 0.40f);
+        canvas.drawText(x + (maxW - pw) * 0.5f, y + 2.0f, 0.40f, theme_.textSecondary, pos, baseDepth);
+        float dotsW = static_cast<float>(count) * 10.0f;
+        float dx = x + (maxW - dotsW) * 0.5f + 5.0f;
+        for (size_t i = 0; i < count; ++i) {
+            bool on = (i == idx);
+            canvas.drawCircle(dx + static_cast<float>(i) * 10.0f, y + 18.0f, on ? 3.0f : 2.0f, on ? theme_.info : theme_.border, baseDepth);
+        }
+        float cy = y + h;
+        if (hasContentForScreen(slide, session, false, false)) {
+            cy += 6.0f;
+            cy += renderNode(canvas, session, slide, x, cy, maxW, baseDepth, enclosingForm, collectHits, false, false);
+        }
+        return cy - y;
     }
 
     // --- Card ---

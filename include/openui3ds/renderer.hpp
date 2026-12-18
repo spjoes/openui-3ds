@@ -2,6 +2,8 @@
 
 #include "openui/runtime.hpp"
 #include "openui3ds/canvas.hpp"
+#include "openui3ds/image_cache.hpp"
+#include "openui3ds/markdown.hpp"
 #include "openui3ds/theme.hpp"
 
 #include <functional>
@@ -42,7 +44,12 @@ struct InteractiveWidget {
         Tab,
         ListItem,
         Radio,
-        DockButton
+        DockButton,
+        DatePicker,   // opens the calendar overlay
+        DateCell,     // a day in the calendar; extraData = "YYYY-MM-DD"
+        DateNav,      // calendar month arrows; extraData = -1 or +1
+        CarouselNav,  // extraData = {delta, count}; id = carousel state key
+        Dismiss       // closes the calendar or the open Modal
     };
     Kind kind = Kind::Button;
     Rect bounds;
@@ -124,6 +131,12 @@ public:
 
     const RenderMetrics& metrics() const { return metrics_; }
 
+    // Images that failed to load from a data: URI or file (network failures aren't counted).
+    std::vector<std::string> imageProblems() const { return images_.localFailures(); }
+
+    // Free GPU textures and cancel image downloads. Call before the canvas shuts down.
+    void releaseResources(Canvas& canvas) { images_.clear(canvas); }
+
 private:
     Theme theme_;
     BottomMode bottomMode_ = BottomMode::InteractiveUI;
@@ -148,9 +161,27 @@ private:
     std::vector<InteractiveWidget> dockWidgets_;
     std::vector<std::pair<std::string, std::string>> extractedLinks_; // (label, url) from inline citations
     std::unordered_map<std::string, std::string> localTabState_;
+
+    // Calendar overlay opened by a DatePicker field (drawn over the bottom screen)
+    struct DatePickerOverlay {
+        bool open = false;
+        bool range = false;
+        std::string formName, fieldName, bindingState;
+        openui::Value rules;
+        int year = 2026, month = 1; // month being shown, 1..12
+        std::string rangeStart;     // first tap of a range
+    };
+    DatePickerOverlay datePicker_;
+
+    // Modal currently drawn as an overlay (found each frame), and modals with a literal
+    // open=true that the user closed
+    std::string activeModalId_;
+    std::string activeModalBinding_;
+    std::unordered_map<std::string, bool> dismissedModals_;
     UnknownComponentRenderer unknownRenderer_;
     DockCallback dockCallback_;
     RenderMetrics metrics_;
+    ImageCache images_;
 
     // Normalized view of session.rootTree() (official OpenUI signatures -> renderer shapes).
     // Rebuilt only when the session produces a new tree.
@@ -166,6 +197,15 @@ private:
                              bool isTopScreen, bool insideExplicitBranch = false) const;
 
     std::string resolveActiveTab(const openui::Value& tabsNode, const openui::Session& session) const;
+    size_t resolveCarouselIndex(const openui::Value& carouselNode) const;
+
+    // renderer_overlays.cpp: Modal and the DatePicker calendar, drawn above the page
+    const openui::Value* findOpenModal(const openui::Value& node, const openui::Session& session) const;
+    void renderModalOverlay(Canvas& canvas, openui::Session& session, const openui::Value& modal, bool isTopScreen);
+    void renderDatePickerOverlay(Canvas& canvas, openui::Session& session, bool isTopScreen);
+    void openDatePicker(const InteractiveWidget& w, openui::Session& session);
+    void pickDate(const std::string& date, openui::Session& session);
+    void dismissOverlay(openui::Session& session);
 
     // Layout & rendering pass for an OpenUI Value node. Returns consumed height.
     float renderNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
@@ -195,6 +235,12 @@ private:
                                          float x, float y, float maxW, float baseDepth,
                                          const std::string& enclosingForm, bool collectHits,
                                          bool isTopScreen, bool insideExplicitBranch);
+
+    // renderer_markdown.cpp: block-level Markdown, and wrapped inline spans. Both return height.
+    float renderMarkdown(Canvas& canvas, const std::string& text, float x, float y, float maxW,
+                         float depth, float scale, Color color, bool isTopScreen);
+    float drawSpans(Canvas& canvas, const std::vector<md::Span>& spans, float x, float y, float maxW,
+                    float scale, Color color, float depth, bool isTopScreen, uint8_t extraStyle = 0);
 
     float measureNodeHeight(Canvas& canvas, openui::Session& session, const openui::Value& node,
                             float maxW, const std::string& enclosingForm,

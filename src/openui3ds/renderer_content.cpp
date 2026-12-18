@@ -1,6 +1,7 @@
-// Display content: Image, Header, Separator, Text, Tag, TagBlock, Callout, Metric, ProgressBar, CodeBlock, Table, Steps.
+// Display content: Image, Markdown, Header, Separator, Text, Tag, TagBlock, Callout, Metric, ProgressBar, CodeBlock, Table, Steps.
 #include "openui3ds/renderer.hpp"
 #include "renderer_internal.hpp"
+#include "openui3ds/markdown.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -19,28 +20,53 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
     const std::string& t = c.type;
     (void)c;
 
-    // --- Image (no network image decoding on 3DS: labelled placeholder) ---
+    // --- Image: decoded texture once loaded, a labelled placeholder while loading or on failure ---
     if (t == "Image") {
         std::string alt = node.getPropString("alt", "Image");
-        float h = 58.0f;
+        std::string src = node.getPropString("src");
+        const ImageCache::Image* img = src.empty() ? nullptr : &images_.request(src);
+        float maxH = isTopScreen ? 150.0f : 110.0f;
+
+        if (img && img->state == ImageCache::State::Ready && img->width > 0 && img->height > 0) {
+            float aspect = static_cast<float>(img->height) / static_cast<float>(img->width);
+            float dw = maxW, dh = maxW * aspect;
+            if (dh > maxH) {
+                dh = maxH;
+                dw = dh / aspect;
+            }
+            float dx = x + (maxW - dw) * 0.5f;
+            canvas.drawRect(dx - 1.0f, y - 1.0f, dw + 2.0f, dh + 2.0f, theme_.border, baseDepth);
+            canvas.drawTexture(img->texture, dx, y, dw, dh, baseDepth + 0.5f);
+            return dh;
+        }
+
+        bool loading = img && img->state == ImageCache::State::Loading;
+        float h = std::clamp(maxW * 0.42f, 58.0f, maxH);
         canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surfaceAlt, baseDepth);
         canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
         float tx = x + 8.0f;
         if (maxW >= 110.0f) {
-            float ix = x + 8.0f, iy = y + 12.0f;
+            float ix = x + 8.0f, iy = y + (h - 46.0f) * 0.5f;
             canvas.drawCircle(ix + 30.0f, iy + 7.0f, 5.0f, theme_.warning, baseDepth + 0.5f);
             canvas.drawTriangle(ix, iy + 34.0f, ix + 15.0f, iy + 12.0f, ix + 30.0f, iy + 34.0f, theme_.success, baseDepth + 0.5f);
             canvas.drawTriangle(ix + 14.0f, iy + 34.0f, ix + 28.0f, iy + 18.0f, ix + 42.0f, iy + 34.0f, theme_.info, baseDepth + 0.5f);
             tx = x + 58.0f;
         }
-        auto lines = wrapText(canvas, alt, 0.38f, x + maxW - tx - 6.0f);
+        float textW = x + maxW - tx - 6.0f;
+        auto lines = wrapText(canvas, alt, 0.38f, textW);
         float lh = canvas.measureTextHeight(0.38f) + 2.0f;
         float ty = y + 8.0f;
         for (size_t i = 0; i < lines.size() && i < 3; ++i) {
             canvas.drawText(tx, ty, 0.38f, theme_.textPrimary, lines[i], baseDepth + 0.5f);
             ty += lh;
         }
-        canvas.drawText(tx, y + h - 14.0f, 0.32f, theme_.textMuted, "image", baseDepth);
+        std::string status = !img ? "image" : loading ? "Loading" : img->error;
+        if (loading) { // three dots that fill in turn
+            int phase = static_cast<int>((canvas.nowMs() / 250) % 4);
+            status += std::string(static_cast<size_t>(phase), '.');
+        }
+        canvas.drawText(tx, y + h - 14.0f, 0.32f, loading ? theme_.info : theme_.textMuted,
+                        truncateText(canvas, status, 0.32f, textW), baseDepth);
         return h;
     }
 
@@ -69,6 +95,23 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
     if (t == "Separator") {
         canvas.drawRect(x, y + 5.0f, maxW, 1.0f, theme_.border, baseDepth);
         return 11.0f;
+    }
+
+    // --- Markdown (TextContent and MarkDownRenderer) ---
+    if (t == "Markdown") {
+        std::string size = node.getPropString("size");
+        float sc = 0.44f;
+        Color col = theme_.textPrimary;
+        if (size == "large" || size == "large-heavy") sc = (size == "large") ? 0.52f : 0.56f;
+        else if (size == "small" || size == "small-heavy") { sc = 0.38f; col = theme_.textSecondary; }
+        std::string text = node.getPropString("text");
+        if (size == "large-heavy" || size == "small-heavy") {
+            // Heavy sizes are bold throughout; a single span keeps the rest of the markup intact.
+            return std::max(canvas.measureTextHeight(sc) + 2.0f,
+                            drawSpans(canvas, md::parseInline(text), x, y, maxW, sc, col, baseDepth, isTopScreen, md::Bold));
+        }
+        return std::max(canvas.measureTextHeight(sc) + 2.0f,
+                        renderMarkdown(canvas, text, x, y, maxW, baseDepth, sc, col, isTopScreen));
     }
 
     // --- Text / TextContent ---
@@ -132,12 +175,15 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
 
         float innerW = maxW - 16.0f;
         auto titleLines = wrapText(canvas, title, 0.44f, innerW);
-        auto descLines  = desc.empty() ? std::vector<std::string>{} : wrapText(canvas, desc, 0.38f, innerW);
         float tlh = canvas.measureTextHeight(0.44f) + 2.0f;
-        float dlh = canvas.measureTextHeight(0.38f) + 2.0f;
+        float descH = 0.0f;
+        if (!desc.empty()) {
+            MeasureCanvas dry(canvas);
+            descH = renderMarkdown(dry, desc, 0.0f, 0.0f, innerW, 0.0f, 0.38f, theme_.textSecondary, false);
+        }
 
         float h = 10.0f + std::max(1, static_cast<int>(titleLines.size())) * tlh;
-        if (!descLines.empty()) h += 2.0f + static_cast<float>(descLines.size()) * dlh;
+        if (descH > 0.0f) h += 2.0f + descH;
         h = std::max(26.0f, h);
 
         canvas.drawRoundedRect(x, y, maxW, h, 4.0f, theme_.surfaceAlt, baseDepth);
@@ -148,12 +194,9 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
             canvas.drawText(x + 9.0f, cy, 0.44f, accent, l, baseDepth + 0.5f);
             cy += tlh;
         }
-        if (!descLines.empty()) {
-            cy += 2.0f;
-            for (const auto& l : descLines) {
-                canvas.drawText(x + 9.0f, cy, 0.38f, theme_.textSecondary, l, baseDepth + 0.5f);
-                cy += dlh;
-            }
+        if (descH > 0.0f) {
+            renderMarkdown(canvas, desc, x + 9.0f, cy + 2.0f, innerW, baseDepth + 0.5f, 0.38f,
+                           theme_.textSecondary, isTopScreen);
         }
         return h;
     }

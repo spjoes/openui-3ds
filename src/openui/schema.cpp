@@ -340,7 +340,8 @@ std::string LibrarySpec::generateSystemPrompt() const {
        << "4. The 3DS has two screens. Display components (headers, text, Stat/Metric, charts, tables, lists, callouts, tags) go to the 400x240 top screen, which shows stereoscopic 3D. Controls (Button, Buttons, Form, Input, Select, Slider, Switch, RadioGroup, CheckBoxGroup, the Tabs strip) go to the 320x240 bottom touchscreen. Use DualScreen(top, bottom) only to place things explicitly.\n"
        << "5. Give the bottom screen something to do: `$state` controls (Tabs, Select, Slider, Switch) and 2-3 follow-up `Button(\"...\", @ToAssistant(\"...\"))` actions.\n"
        << "6. Screens are small: keep text short, prefer Stat tiles, charts and lists over paragraphs. Use Stack(..., \"row\") for 2-3 Stat tiles side by side.\n"
-       << "7. NEVER put raw URLs or markdown links in text. Use `@OpenUrl(\"https://...\")` on a Button only for an optional external link; never replace follow-up @ToAssistant buttons with links.\n\n"
+       << "7. NEVER put raw URLs or markdown links in text. Use `@OpenUrl(\"https://...\")` on a Button only for an optional external link; never replace follow-up @ToAssistant buttons with links.\n"
+       << "8. Images load over Wi-Fi: ImageBlock(\"https://...\", \"alt\") takes direct JPEG, PNG, GIF or BMP URLs (not WebP or SVG). Only use image URLs you know exist.\n\n"
        << "EXAMPLE:\n"
        << "root = Stack([hdr, kpis, chartCard, ctrl, followUps])\n"
        << "hdr = Header(\"Sales Overview\", \"Live 3DS dashboard\")\n"
@@ -415,23 +416,23 @@ LibrarySpec createStandard3DSLibrary() {
         {req("value"), opt("trigger"), req("content", PropType::Array)});
     add("Steps", "Steps(items: StepsItem[])", "Numbered step-by-step guide", {req("items", PropType::Array)});
     add("StepsItem", "StepsItem(title: string, details: string)", "One step", {req("title"), opt("details")});
-    add("Carousel", "Carousel(children: Stack[], variant?: \"card\" | \"sunk\")", "Slides (stacked vertically on 3DS)",
+    add("Carousel", "Carousel(children: Stack[], variant?: \"card\" | \"sunk\")", "Slides shown one at a time, with arrows on the touchscreen",
         {req("children", PropType::Array), opt("variant")});
     add("Separator", "Separator(orientation?: \"horizontal\" | \"vertical\", decorative?: boolean)", "Divider line",
         {opt("orientation"), opt("decorative")});
     add("Modal", "Modal(title: string, open: $binding<boolean>, children: Component[], size?: string)",
-        "Panel shown while open is true", {str("title", true), bind("open"), req("children", PropType::Array), opt("size")});
+        "Dialog over the page while open is true; X or B closes it", {str("title", true), bind("open"), req("children", PropType::Array), opt("size")});
 
     // ---- Content ----
     add("TextContent", "TextContent(text: string, size?: \"small\" | \"default\" | \"large\" | \"small-heavy\" | \"large-heavy\")",
-        "Text block; light markdown", {req("text"), opt("size")});
+        "Text block; supports markdown", {req("text"), opt("size")});
     add("MarkDownRenderer", "MarkDownRenderer(textMarkdown: string, variant?: \"clear\" | \"card\" | \"sunk\")",
         "Markdown text", {req("textMarkdown"), opt("variant")});
     add("Callout", "Callout(variant: \"info\" | \"warning\" | \"error\" | \"success\" | \"neutral\", title: string, description?: string, visible?: $binding<boolean>)",
         "Highlighted message", {req("variant"), req("title"), opt("description"), bind("visible")});
     add("TextCallout", "TextCallout(variant?: \"neutral\" | \"info\" | \"warning\" | \"success\" | \"danger\", title?: string, description?: string)",
         "Text callout", {opt("variant"), opt("title"), opt("description")});
-    add("Image", "Image(alt: string, src?: string)", "Image (shown as a labelled placeholder on 3DS)",
+    add("Image", "Image(alt: string, src?: string)", "Image from a URL or data: URI (JPEG, PNG, GIF or BMP)",
         {req("alt"), opt("src")});
     add("ImageBlock", "ImageBlock(src: string, alt?: string)", "Image block", {req("src"), opt("alt")});
     add("ImageGallery", "ImageGallery(images: {src: string, alt?: string}[])", "Image grid", {req("images")});
@@ -492,7 +493,7 @@ LibrarySpec createStandard3DSLibrary() {
         "Option picker", {str("name", true), req("items", PropType::Array), opt("placeholder"), opt("rules"), bind("value"), opt("size")});
     add("SelectItem", "SelectItem(value: string, label: string)", "Option", {req("value"), req("label")});
     add("DatePicker", "DatePicker(name: string, mode?: \"single\" | \"range\", rules?: {}, value?: $binding<string>)",
-        "Date entry (YYYY-MM-DD)", {str("name", true), opt("mode"), opt("rules"), bind("value")});
+        "Calendar date picker; range mode stores {from, to}", {str("name", true), opt("mode"), opt("rules"), bind("value")});
     add("Slider", "Slider(name: string, variant: \"continuous\" | \"discrete\", min: number, max: number, step?: number, defaultValue?: number[], label?: string, rules?: {}, value?: $binding<number>)",
         "Numeric slider (touch or D-pad)", {str("name", true), opt("variant"), opt("min"), opt("max"), opt("step"), opt("defaultValue"), opt("label"), opt("rules"), bind("value")});
     add("CheckBoxGroup", "CheckBoxGroup(name: string, items: CheckBoxItem[], rules?: {}, value?: $binding)", "Checkboxes",

@@ -1,0 +1,3 @@
+root = Stack([md, note])
+md = MarkDownRenderer("# Trip plan\nTwo days in **Kyoto**, mostly *on foot*.\n\n## Day 1\n- Fushimi Inari at ~~noon~~ **7 am**\n- Lunch near `Nishiki`\n  - try the tamagoyaki\n- Gion in the evening\n\n1. Buy an ICOCA card\n2. Book the [ryokan](https://example.com/ryokan)\n\n> Temples close early in winter.\n\n| Day | Area | Budget |\n|---|---|---|\n| 1 | Higashiyama | 8,000 |\n| 2 | Arashiyama | 6,500 |\n\n```\nconst days = 2;\n```\n---\nLine one\nLine two", "card")
+note = Callout("info", "Tip", "Use **Circle Pad** to scroll. See [the docs](https://github.com/spjoes/openui-3ds).")

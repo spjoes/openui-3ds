@@ -261,8 +261,21 @@ Value transform(const Value& n) {
         return make("Col", stmt, {{"label", s(first ? first->toDisplayString() : "")},
                                   {"data", copyOrNull(prop(n, "data"))}});
     }
-    if (t == "Carousel") {
-        return make("Stack", stmt, {{"children", copyOrNull(prop(n, "children"))}});
+    if (t == "Carousel") { // children: one array (or one component) per slide
+        Array slides;
+        if (const Value* ch = prop(n, "children"); isArr(ch)) {
+            size_t i = 0;
+            for (const auto& slide : *ch->arrVal) {
+                if (isArr(&slide)) {
+                    slides.push_back(make("Stack", stmt + "#s" + std::to_string(i), {{"children", slide}}));
+                } else if (slide.isComponent()) {
+                    slides.push_back(slide);
+                }
+                ++i;
+            }
+        }
+        return make("Carousel", stmt, {{"slides", Value::makeArray(std::move(slides))},
+                                       {"variant", s(str(n, "variant"))}});
     }
     if (t == "Card") {
         const Value* ch = prop(n, "children");
@@ -299,10 +312,11 @@ Value transform(const Value& n) {
     if (t == "Modal") {
         Array kids;
         if (const Value* ch = prop(n, "children"); isArr(ch)) kids = *ch->arrVal;
-        return make("Card", stmt, {{"children", Value::makeArray(std::move(kids))},
-                                   {"title", s(str(n, "title"))},
-                                   {"variant", s("elevated")},
-                                   {"visible", copyOrNull(prop(n, "open"))}});
+        else if (ch && ch->isComponent()) kids.push_back(*ch);
+        return make("Modal", stmt, {{"children", Value::makeArray(std::move(kids))},
+                                    {"title", s(str(n, "title"))},
+                                    {"open", copyOrNull(prop(n, "open"))},
+                                    {"size", s(str(n, "size"))}});
     }
     if (t == "Accordion") {
         return make("Accordion", stmt, {{"items", copyOrNull(prop(n, "items"))}});
@@ -343,12 +357,12 @@ Value transform(const Value& n) {
         return make("Text", stmt, {{"text", s(stripInlineMarkdown(a))},
                                    {"variant", second ? s(second->toDisplayString()) : Value::makeNull()}});
     }
-    if (t == "TextContent") {
-        return make("TextContent", stmt, {{"text", s(stripInlineMarkdown(str(n, "text")))},
-                                          {"size", copyOrNull(prop(n, "size"))}});
+    if (t == "TextContent") { // official TextContent renders Markdown
+        return make("Markdown", stmt, {{"text", s(str(n, "text"))},
+                                       {"size", copyOrNull(prop(n, "size"))}});
     }
     if (t == "MarkDownRenderer") {
-        Value body = make("TextContent", stmt, {{"text", s(stripInlineMarkdown(str(n, "textMarkdown")))}});
+        Value body = make("Markdown", stmt, {{"text", s(str(n, "textMarkdown"))}});
         std::string v = str(n, "variant");
         if (v == "card" || v == "sunk") {
             return make("Card", stmt + "#md", {{"children", Value::makeArray({body})},
@@ -586,10 +600,10 @@ Value transform(const Value& n) {
                                     {"value", copyOrNull(prop(n, "value"))}});
     }
     if (t == "DatePicker") {
-        return make("Input", stmt, {{"name", s(str(n, "name"))},
-                                    {"placeholder", s("YYYY-MM-DD")},
-                                    {"rules", copyOrNull(prop(n, "rules"))},
-                                    {"value", copyOrNull(prop(n, "value"))}});
+        return make("DatePicker", stmt, {{"name", s(str(n, "name"))},
+                                         {"mode", s(str(n, "mode"))},
+                                         {"rules", copyOrNull(prop(n, "rules"))},
+                                         {"value", copyOrNull(prop(n, "value"))}});
     }
     if (t == "Select") {
         const Value* items = prop(n, "items");
