@@ -243,6 +243,81 @@ void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& sessi
             topScrollY_ = 0.0f;
             break;
         }
+        case InteractiveWidget::Kind::Choice: { // official toggleSelection
+            const openui::Value* sel = w.extraData.getField("selected");
+            const openui::Value* val = w.extraData.getField("value");
+            const openui::Value* type = w.extraData.getField("type");
+            bool multiple = w.extraData.getField("multiple") && w.extraData.getField("multiple")->toBoolean();
+            std::string v = val ? val->toDisplayString() : "";
+            openui::Array next;
+            bool was = false;
+            if (sel && sel->isArray() && sel->arrVal) {
+                for (const auto& e : *sel->arrVal) {
+                    if (e.toDisplayString() == v) was = true;
+                    else if (multiple) next.push_back(e);
+                }
+            }
+            if (!was) next.push_back(openui::Value::makeString(v));
+            openui::Value stored = multiple ? openui::Value::makeArray(std::move(next))
+                                 : openui::Value::makeString(was ? "" : v);
+            session.setFormField(w.formName, w.fieldName, stored, type ? type->toDisplayString() : "chips", w.rules);
+            break;
+        }
+        case InteractiveWidget::Kind::TableCell: {
+            const openui::Value* rowsV = w.extraData.getField("rows");
+            std::string op = w.extraData.getField("op") ? w.extraData.getField("op")->toDisplayString() : "";
+            if (op == "reset") {
+                if (const openui::Value* base = w.extraData.getField("base")) tableEdits_[w.id] = *base;
+                break;
+            }
+            if (op == "save") { // like the official Save Changes: store {id, values}[] under name, then send
+                if (rowsV) session.setFormField(w.id, w.id, *rowsV, "EditableTable");
+                tableEdits_.erase(w.id);
+                openui::ActionList save;
+                save.actions.push_back({"ToAssistant", {openui::Value::makeString("Save Changes")}, {}});
+                session.dispatchAction(save, w.id);
+                break;
+            }
+            if (!rowsV || !rowsV->isArray() || !rowsV->arrVal) break;
+            size_t r = static_cast<size_t>(w.extraData.getField("row")->toNumber());
+            size_t c = static_cast<size_t>(w.extraData.getField("col")->toNumber());
+            if (r >= rowsV->arrVal->size()) break;
+            localTabState_["etable:" + w.id] = std::to_string(r) + "," + std::to_string(c);
+            const openui::Value& row = (*rowsV->arrVal)[r];
+            const openui::Value* vals = row.getField("values");
+            openui::Array values = (vals && vals->isArray() && vals->arrVal) ? *vals->arrVal : openui::Array{};
+            if (values.size() <= c) values.resize(c + 1, openui::Value::makeString(""));
+            std::string type = w.extraData.getField("type") ? w.extraData.getField("type")->toDisplayString() : "text";
+            std::string cur = values[c].toDisplayString();
+            const openui::Value* opts = w.extraData.getField("options");
+            if (type == "select" && opts && opts->isArray() && opts->arrVal && !opts->arrVal->empty()) {
+                size_t next = 0; // cycle to the next option, like Select
+                for (size_t i = 0; i < opts->arrVal->size(); ++i) {
+                    const openui::Value* ov = (*opts->arrVal)[i].getField("value");
+                    if (ov && ov->toDisplayString() == cur) next = (i + 1) % opts->arrVal->size();
+                }
+                const openui::Value* nv = (*opts->arrVal)[next].getField("value");
+                values[c] = openui::Value::makeString(nv ? nv->toDisplayString() : "");
+            } else {
+                std::string entered;
+                std::string hint = w.label + (type == "date-single" ? " (YYYY-MM-DD)" : type == "url" ? " (URL)" : "");
+                if (!canvas.openKeyboard(hint, cur, entered)) break;
+                char* end = nullptr;
+                double num = std::strtod(entered.c_str(), &end);
+                bool isNum = type == "number" && !entered.empty() && end && *end == '\0';
+                values[c] = isNum ? openui::Value::makeNumber(num) : openui::Value::makeString(entered);
+            }
+            openui::Object newRow = row.isObject() && row.objVal ? *row.objVal : openui::Object{};
+            bool hasValues = false;
+            for (auto& kv : newRow) {
+                if (kv.first == "values") { kv.second = openui::Value::makeArray(values); hasValues = true; }
+            }
+            if (!hasValues) newRow.emplace_back("values", openui::Value::makeArray(values));
+            openui::Array rows = *rowsV->arrVal;
+            rows[r] = openui::Value::makeObject(std::move(newRow));
+            tableEdits_[w.id] = openui::Value::makeArray(std::move(rows));
+            break;
+        }
         case InteractiveWidget::Kind::Tab: {
             std::string val = w.extraData.toDisplayString();
             if (!w.bindingState.empty()) {

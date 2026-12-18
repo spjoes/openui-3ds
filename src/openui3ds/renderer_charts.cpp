@@ -1,10 +1,11 @@
-// Charts: BarChart, LineChart, PieChart (pie, donut, stacked bar, radial), RadarChart. Bars, lines and slices sit at stereoscopic depth on the top screen.
+// Charts: BarChart, LineChart, PieChart (pie, donut, stacked bar, radial), RadarChart, ScatterChart. Bars, lines and slices sit at stereoscopic depth on the top screen.
 #include "openui3ds/renderer.hpp"
 #include "renderer_internal.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <sstream>
 
 namespace openui3ds {
@@ -408,6 +409,100 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
                 ly += 11.0f;
             }
         }
+        return h;
+    }
+
+    // --- ScatterChart (one color per series; z sizes the dot, and series sit at different 3D depths) ---
+    if (t == "ScatterChart") {
+        const openui::Value* sets = node.getProp("datasets");
+        std::string xLabel = node.getPropString("xLabel"), yLabel = node.getPropString("yLabel");
+        size_t nSets = (sets && sets->isArray() && sets->arrVal) ? sets->arrVal->size() : 0;
+        float h = 124.0f;
+        float cd = isTopScreen ? theme_.depthChart : 0.0f;
+        canvas.drawRoundedRect(x, y, maxW, h, 5.0f, theme_.surface, baseDepth);
+        canvas.drawRectOutline(x, y, maxW, h, 1.0f, theme_.border, baseDepth);
+
+        auto forEachPoint = [&](const std::function<void(size_t, double, double, const openui::Value*)>& fn) {
+            for (size_t si = 0; si < nSets; ++si) {
+                const openui::Value* pts = (*sets->arrVal)[si].getProp("points");
+                if (!pts || !pts->isArray() || !pts->arrVal) continue;
+                for (const auto& p : *pts->arrVal) {
+                    const openui::Value* px = p.getField("x");
+                    const openui::Value* py = p.getField("y");
+                    if (px && py) fn(si, px->toNumber(), py->toNumber(), p.getField("z"));
+                }
+            }
+        };
+        double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300, z0 = 1e300, z1 = -1e300;
+        forEachPoint([&](size_t, double px, double py, const openui::Value* pz) {
+            x0 = std::min(x0, px); x1 = std::max(x1, px); y0 = std::min(y0, py); y1 = std::max(y1, py);
+            if (pz) { z0 = std::min(z0, pz->toNumber()); z1 = std::max(z1, pz->toNumber()); }
+        });
+        if (x0 > x1) {
+            canvas.drawText(x + 8.0f, y + 52.0f, 0.40f, theme_.textMuted, "Streaming scatter data...", baseDepth);
+            return h;
+        }
+        // Ticks label the data's own min / mid / max; the plot range is padded so dots
+        // on the extremes don't sit on the frame
+        const double tx[3] = {x0, (x0 + x1) * 0.5, x1}, ty[3] = {y0, (y0 + y1) * 0.5, y1};
+        double padX = std::max(1e-9, (x1 - x0) * 0.06), padY = std::max(1e-9, (y1 - y0) * 0.08);
+        if (x1 - x0 < 1e-9) padX = 1.0;
+        if (y1 - y0 < 1e-9) padY = 1.0;
+        x0 -= padX; x1 += padX; y0 -= padY; y1 += padY;
+        auto fmt = [](double v) {
+            char buf[24];
+            std::snprintf(buf, sizeof(buf), "%.3g", v);
+            return std::string(buf);
+        };
+
+        // Legend across the top right, y-axis label top left
+        float headH = 18.0f;
+        float legendX = x + maxW - 6.0f;
+        for (size_t si = nSets; si-- > 0;) {
+            std::string nm = truncateText(canvas, (*sets->arrVal)[si].getPropString("name"), 0.32f, 70.0f);
+            if (nm.empty()) continue;
+            legendX -= canvas.measureTextWidth(nm, 0.32f);
+            canvas.drawText(legendX, y + 4.0f, 0.32f, theme_.textSecondary, nm, baseDepth + 0.5f);
+            legendX -= 8.0f;
+            canvas.drawCircle(legendX + 3.0f, y + 9.0f, 3.0f, theme_.chartColors[si % 6], baseDepth + 0.5f);
+            legendX -= 8.0f;
+        }
+        if (!yLabel.empty()) {
+            canvas.drawText(x + 6.0f, y + 4.0f, 0.34f, theme_.textSecondary,
+                            truncateText(canvas, yLabel, 0.34f, legendX - x - 10.0f), baseDepth + 0.5f);
+        }
+
+        float axisW = 0.0f;
+        for (double v : ty) axisW = std::max(axisW, canvas.measureTextWidth(fmt(v), 0.30f));
+        axisW += 10.0f;
+        float plotX = x + axisW, plotY = y + headH + 4.0f;
+        float plotW = maxW - axisW - 10.0f;
+        float plotH = h - (plotY - y) - (xLabel.empty() ? 16.0f : 26.0f);
+        auto toX = [&](double v) { return plotX + static_cast<float>((v - x0) / (x1 - x0)) * plotW; };
+        auto toY = [&](double v) { return plotY + plotH - static_cast<float>((v - y0) / (y1 - y0)) * plotH; };
+        canvas.drawRectOutline(plotX, plotY, plotW, plotH, 1.0f, theme_.border.withAlpha(110), baseDepth);
+        for (int g = 0; g < 3; ++g) {
+            float gy = toY(ty[g]), gx = toX(tx[g]);
+            canvas.drawLine(plotX, gy, plotX + plotW, gy, 1.0f, theme_.border.withAlpha(90), baseDepth);
+            canvas.drawLine(gx, plotY, gx, plotY + plotH, 1.0f, theme_.border.withAlpha(60), baseDepth);
+            std::string yt = fmt(ty[g]);
+            canvas.drawText(plotX - canvas.measureTextWidth(yt, 0.30f) - 4.0f, gy - 4.0f, 0.30f, theme_.textMuted, yt, baseDepth);
+            std::string xt = fmt(tx[g]);
+            canvas.drawText(gx - canvas.measureTextWidth(xt, 0.30f) * 0.5f, plotY + plotH + 3.0f, 0.30f, theme_.textMuted, xt, baseDepth);
+        }
+        if (!xLabel.empty()) {
+            std::string xl = truncateText(canvas, xLabel, 0.34f, plotW);
+            canvas.drawText(plotX + (plotW - canvas.measureTextWidth(xl, 0.34f)) * 0.5f, y + h - 13.0f, 0.34f,
+                            theme_.textSecondary, xl, baseDepth + 0.5f);
+        }
+        forEachPoint([&](size_t si, double px, double py, const openui::Value* pz) {
+            float sx = toX(px), sy = toY(py);
+            float r = (pz && z1 > z0) ? 3.0f + 4.0f * static_cast<float>((pz->toNumber() - z0) / (z1 - z0)) : 3.5f;
+            Color col = theme_.chartColors[si % 6];
+            float d = cd + static_cast<float>(si) * 0.6f;
+            canvas.drawCircle(sx, sy, r + 0.8f, theme_.surface, d - 0.1f);
+            canvas.drawCircle(sx, sy, r, col.withAlpha(220), d);
+        });
         return h;
     }
 

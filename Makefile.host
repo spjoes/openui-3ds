@@ -31,6 +31,7 @@ RENDER_SRCS := \
 	src/openui3ds/renderer_input.cpp \
 	src/openui3ds/renderer_markdown.cpp \
 	src/openui3ds/renderer_overlays.cpp \
+	src/openui3ds/renderer_icons.cpp \
 	src/openui3ds/markdown.cpp \
 	src/openui3ds/hardware.cpp \
 	src/openui3ds/oauth.cpp \

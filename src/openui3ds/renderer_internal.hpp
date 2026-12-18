@@ -4,7 +4,9 @@
 
 #include "openui/runtime.hpp"
 #include "openui3ds/canvas.hpp"
+#include "openui3ds/theme.hpp"
 
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -20,7 +22,7 @@ constexpr float PI_F     = 3.14159265358979f;
 inline bool isInteractiveLeafType(const std::string& t) {
     return t == "Button" || t == "Buttons" || t == "Form" || t == "FormControl" ||
            t == "Input" || t == "Select" || t == "Slider" || t == "Switch" || t == "RadioGroup" ||
-           t == "DatePicker";
+           t == "DatePicker" || t == "ChoiceGroup";
 }
 
 // "2026-12-20", or "2026-12-20 to 2026-12-24" for a {from, to} range (renderer_overlays.cpp)
@@ -31,8 +33,35 @@ inline bool isDisplayLeafType(const std::string& t) {
            t == "Tag" || t == "TagBlock" || t == "Callout" || t == "Metric" ||
            t == "ProgressBar" || t == "CodeBlock" || t == "BarChart" || t == "LineChart" ||
            t == "PieChart" || t == "RadarChart" || t == "Table" || t == "Separator" || t == "Image" ||
-           t == "Steps" || t == "Markdown";
+           t == "Steps" || t == "Markdown" || t == "Icon" || t == "MediaText" || t == "TextBlock" ||
+           t == "MetricIndicator" || t == "ScatterChart";
 }
+
+// renderer_icons.cpp: a lucide icon name drawn as a simple vector glyph in a size x size box
+// centred on (cx, cy). Unknown names fall back to the category's glyph, then to their initial.
+void drawIcon(Canvas& canvas, const std::string& name, const std::string& category,
+              float cx, float cy, float size, Color color, float depth);
+
+// The system font has no bold face, so bold text is drawn twice a pixel apart
+inline void drawText2(Canvas& canvas, float x, float y, float scale, Color color, const std::string& text,
+                      float depth, bool bold) {
+    canvas.drawText(x, y, scale, color, text, depth);
+    if (bold) canvas.drawText(x + 1.0f, y, scale, color, text, depth);
+}
+
+// Column widths filling totalW: proportional to the width hints, where a hint of 0 means "average"
+std::vector<float> tableColumnWidths(const std::vector<float>& hints, float totalW);
+
+// Header row plus nRows rows of cells (Table and EditableTable). `cell` fills in each cell's
+// text and color, and may ask for a highlight outline. Returns the height.
+struct GridCell {
+    std::string text;
+    Color color;
+    bool highlight = false;
+};
+float drawTableGrid(Canvas& canvas, const Theme& theme, float x, float y, const std::vector<float>& colW,
+                    const std::vector<std::string>& headers, size_t nRows, float rowH, float depth,
+                    const std::function<GridCell(size_t row, size_t col)>& cell);
 
 inline std::string resolveBindingOrValue(const openui::Session& session, const openui::Value* prop,
                                   const std::string& formName, const std::string& fieldName) {

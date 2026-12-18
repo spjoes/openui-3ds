@@ -1,4 +1,5 @@
-// Layout containers: DualScreen, Stack, Card, ListBlock, ListItem/Row, Tabs, Accordion, Carousel.
+// Layout containers: DualScreen, Stack, Card, ListBlock, ListItem/Row, Tabs, Accordion, Carousel, and the card
+// blocks (CardGrid of CardItems: Snippet, Overview, Context, Composite and Visual cards).
 #include "openui3ds/renderer.hpp"
 #include "renderer_internal.hpp"
 
@@ -10,6 +11,112 @@
 namespace openui3ds {
 
 using namespace detail;
+
+bool Renderer::cardItemHasControls(const openui::Value& item) const {
+    const openui::Value* act = item.getProp("action");
+    const openui::Value* button = item.getProp("button");
+    return (act && act->isAction() && act->actVal && !act->actVal->actions.empty()) ||
+           (button && button->isComponent());
+}
+
+// Top screen: the card itself. Touchscreen: a tappable row when the block has an action,
+// and the footer button.
+float Renderer::renderCardItem(Canvas& canvas, openui::Session& session, const openui::Value& item,
+                               float x, float y, float w, float minH, float depth,
+                               const std::string& enclosingForm, bool collectHits, bool isTopScreen) {
+    const openui::Value* act = item.getProp("action");
+    bool hasAction = act && act->isAction() && act->actVal && !act->actVal->actions.empty();
+    const openui::Value* button = item.getProp("button");
+    std::string title = item.getPropString("title", "Card");
+
+    if (!isTopScreen) {
+        float cy = y;
+        if (hasAction) {
+            float h = 24.0f;
+            canvas.drawRoundedRect(x, cy, w, h, 4.0f, theme_.surface, depth);
+            canvas.drawRectOutline(x, cy, w, h, 1.0f, theme_.border, depth);
+            canvas.drawText(x + 7.0f, cy + 6.0f, 0.42f, theme_.textPrimary, truncateText(canvas, title, 0.42f, w - 30.0f), depth + 0.5f);
+            drawIcon(canvas, "chevron-right", "", x + w - 12.0f, cy + h * 0.5f, 10.0f, theme_.info, depth + 0.5f);
+            if (collectHits) {
+                InteractiveWidget wd;
+                wd.kind = InteractiveWidget::Kind::ListItem;
+                wd.bounds = {x, cy, w, h};
+                wd.label = title;
+                wd.formName = enclosingForm;
+                wd.actions = *act->actVal;
+                widgets_.push_back(std::move(wd));
+            }
+            cy += h + 4.0f;
+        }
+        if (button && button->isComponent()) {
+            if (!hasAction) {
+                canvas.drawText(x, cy, 0.36f, theme_.textSecondary, truncateText(canvas, title, 0.36f, w), depth);
+                cy += 12.0f;
+            }
+            cy += renderNode(canvas, session, *button, x, cy, w, depth, enclosingForm, collectHits, false, true) + 4.0f;
+        }
+        return std::max(0.0f, cy - y - 4.0f);
+    }
+
+    std::string kind = item.getPropString("kind");
+    std::string src = item.getPropString("src");
+    const openui::Value* parts = item.getProp("parts");
+    const openui::Value* tag = item.getProp("tag");
+    const openui::Value* price = item.getProp("price");
+    const float pad = 6.0f, innerW = w - pad * 2.0f, d = depth + 0.5f;
+    auto part = [&](Canvas& cv, const openui::Value& p, float px, float py, float pw) {
+        return renderNode(cv, session, p, px, py, pw, d, enclosingForm, false, true, false);
+    };
+    auto body = [&](Canvas& cv) -> float {
+        float cy = y + pad;
+        if (!src.empty()) { // full-bleed image across the top, the tag floating on it
+            float bh = (kind == "visual") ? std::min(innerW * 0.75f, 84.0f) : std::min(innerW * 0.45f, 54.0f);
+            drawImageFit(cv, src, x + 1.0f, y + 1.0f, w - 2.0f, bh, d);
+            if (tag) part(cv, *tag, x + pad, y + pad, innerW);
+            cy = y + bh + 6.0f;
+        } else if (tag) {
+            cy += part(cv, *tag, x + pad, cy, innerW) + 4.0f;
+        }
+        if (parts && parts->isArray() && parts->arrVal) {
+            const auto& ps = *parts->arrVal;
+            if (kind == "snippet" && !ps.empty()) { // label left, value right
+                float lw = innerW * 0.62f;
+                float h = part(cv, ps[0], x + pad, cy, lw);
+                if (ps.size() > 1) h = std::max(h, part(cv, ps[1], x + pad + lw + 4.0f, cy, innerW - lw - 4.0f));
+                cy += h + 4.0f;
+            } else {
+                for (const auto& p : ps) {
+                    float h = part(cv, p, x + pad, cy, innerW);
+                    if (h > 0.0f) cy += h + 4.0f;
+                }
+            }
+        }
+        if (price || (button && button->isComponent())) { // footer: price left, button (tapped below) right
+            float fh = 0.0f, bw = 0.0f;
+            if (button && button->isComponent()) {
+                std::string label = button->getPropString("label");
+                bw = std::min(innerW * 0.5f, cv.measureTextWidth(label, 0.38f) + 16.0f);
+                fh = 18.0f;
+                cv.drawRoundedRect(x + pad + innerW - bw, cy, bw, fh, 4.0f, theme_.primary, d);
+                cv.drawText(x + pad + innerW - bw + 8.0f, cy + 4.0f, 0.38f, theme_.textPrimary,
+                            truncateText(cv, label, 0.38f, bw - 12.0f), d + 0.3f);
+            }
+            if (price) fh = std::max(fh, part(cv, *price, x + pad, cy, innerW - bw - 4.0f));
+            cy += fh + 4.0f;
+        }
+        return cy - 4.0f + pad - y;
+    };
+
+    MeasureCanvas dry(canvas);
+    int savedNodes = metrics_.nodeCount;
+    float h = std::max(minH, body(dry));
+    metrics_.nodeCount = savedNodes;
+    bool tint = (item.getPropString("tint") == "gray");
+    canvas.drawRoundedRect(x, y, w, h, 5.0f, tint ? theme_.surfaceAlt : theme_.surface, depth);
+    canvas.drawRectOutline(x, y, w, h, 1.0f, hasAction ? theme_.info.withAlpha(150) : theme_.border, depth);
+    body(canvas);
+    return h;
+}
 
 std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]] openui::Session& session, const openui::Value& node,
         float x, float y, float maxW, float baseDepth,
@@ -136,6 +243,43 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, [[maybe_unused]]
             cy += renderNode(canvas, session, slide, x, cy, maxW, baseDepth, enclosingForm, collectHits, false, false);
         }
         return cy - y;
+    }
+
+    // --- CardItem on its own (a Carousel slide) ---
+    if (t == "CardItem") {
+        return renderCardItem(canvas, session, node, x, y, maxW, 0.0f, baseDepth, enclosingForm, collectHits, isTopScreen);
+    }
+
+    // --- CardGrid: card block items in rows of equal height; their controls listed on the touchscreen ---
+    if (t == "CardGrid") {
+        const openui::Value* items = node.getProp("items");
+        if (!items || !items->isArray() || !items->arrVal || items->arrVal->empty()) return 0.0f;
+        const auto& list = *items->arrVal;
+        float gap = static_cast<float>(node.getPropNumber("gap", 6.0));
+        float cy = y;
+        if (!isTopScreen) {
+            for (const auto& it : list) {
+                if (!cardItemHasControls(it)) continue;
+                cy += renderCardItem(canvas, session, it, x, cy, maxW, 0.0f, baseDepth, enclosingForm, collectHits, false) + 6.0f;
+            }
+            return std::max(0.0f, cy - y - 6.0f);
+        }
+        size_t cols = static_cast<size_t>(std::clamp(node.getPropNumber("columns", 2.0), 1.0, 4.0));
+        float colW = (maxW - gap * static_cast<float>(cols - 1)) / static_cast<float>(cols);
+        for (size_t r = 0; r < list.size(); r += cols) {
+            size_t end = std::min(list.size(), r + cols);
+            float rowH = 0.0f;
+            MeasureCanvas dry(canvas);
+            for (size_t i = r; i < end; ++i) {
+                rowH = std::max(rowH, renderCardItem(dry, session, list[i], 0.0f, 0.0f, colW, 0.0f, baseDepth, enclosingForm, false, true));
+            }
+            for (size_t i = r; i < end; ++i) {
+                float cx = x + static_cast<float>(i - r) * (colW + gap);
+                renderCardItem(canvas, session, list[i], cx, cy, colW, rowH, baseDepth, enclosingForm, false, true);
+            }
+            cy += rowH + gap;
+        }
+        return cy - y - gap;
     }
 
     // --- Card ---

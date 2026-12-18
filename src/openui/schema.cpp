@@ -446,9 +446,15 @@ LibrarySpec createStandard3DSLibrary() {
         {req("columns", PropType::Array), opt("rows"), opt("caption")});
     add("Col", "Col(label: string, data?: any[], type?: \"string\" | \"number\" | \"action\")", "Table column",
         {req("label"), opt("data"), opt("type")});
+    add("EditableTable", "EditableTable(name?: string, columns?: {type: \"text\" | \"number\" | \"date-single\" | \"select\" | \"url\", key?: string, header?: string, width?: number, options?: {value: string, label: string}[]}[], data?: {id: string, values: (string | number)[]}[])",
+        "Spreadsheet-like table whose cells the user can edit inline (text, number, url, date, select columns); edits are saved back as a form field",
+        {opt("name"), opt("columns"), opt("data")});
     add("TagBlock", "TagBlock(tags: string[], size?: \"sm\" | \"md\" | \"lg\")", "Row of tags", {req("tags", PropType::Array), opt("size")});
     add("Tag", "Tag(text: string, icon?: string, size?: \"sm\" | \"md\" | \"lg\", variant?: \"neutral\" | \"info\" | \"success\" | \"warning\" | \"danger\")",
         "Pill badge", {req("text"), opt("icon"), opt("size"), opt("variant")});
+    add("Icon", "Icon(name: string, category?: string)",
+        "A lucide icon by kebab-case name (e.g. 'circle-check'). Optional category picks a topical fallback when the name doesn't resolve.",
+        {req("name"), opt("category")});
     add("ListBlock", "ListBlock(items: ListItem[], variant?: \"number\" | \"image\", size?: \"default\" | \"small\")",
         "List of rows", {req("items", PropType::Array), opt("variant"), opt("size")});
     add("ListItem", "ListItem(title: string, subtitle?: string, image?: {src: string, alt: string}, actionLabel?: string, action?: ActionExpression)",
@@ -457,6 +463,60 @@ LibrarySpec createStandard3DSLibrary() {
         "Two-column name / value list", {req("rows", PropType::Array), opt("size"), opt("header"), opt("footer")});
     add("Stat", "Stat(label: string, value: string, change?: string, trend?: \"up\" | \"down\" | \"neutral\")",
         "KPI tile that pops out in 3D", {req("label"), req("value"), opt("change"), opt("trend")});
+
+    // ---- Card building blocks and card blocks (openuiLibrary "Cards" group) ----
+    const char* textEnums = "(variant?: \"text\" | \"number\", value: string, subtext?: string, subtextVariant?: \"text\" | \"number\" | \"metric\", size?: \"xs\" | \"sm\" | \"md\" | \"lg\")";
+    add("BoldText", (std::string("BoldText") + textEnums).c_str(),
+        "Emphasized (bold) text line with optional subtext. variant 'number' uses tabular number styling; subtextVariant 'metric' colors a leading +/- subtext green/red.",
+        {opt("variant"), req("value"), opt("subtext"), opt("subtextVariant"), opt("size")});
+    add("IconText", "IconText(icon: Icon, iconVariant?: \"neutral\" | \"info\" | \"success\" | \"warning\" | \"danger\" | \"inverted\" | \"filled\" | \"soft\", iconSize?: \"xs\" | \"s\" | \"m\" | \"l\" | \"xl\" | \"sm\" | \"md\" | \"lg\", title: string, subtitle?: string, bold?: boolean, layout?: \"horizontal\" | \"vertical\")",
+        "An icon badge with a title and optional subtitle, laid out horizontally or vertically. iconVariant sets the badge color.",
+        {req("icon"), opt("iconVariant"), opt("iconSize"), req("title"), opt("subtitle"), opt("bold"), opt("layout")});
+    add("ImageText", "ImageText(src: string, alt?: string, title: string, subtitle?: string, bold?: boolean, layout?: \"horizontal\" | \"vertical\", imageSize?: number)",
+        "A small square image (thumbnail/avatar) with a title and optional subtitle. src must be a real image URL.",
+        {req("src"), opt("alt"), req("title"), opt("subtitle"), opt("bold"), opt("layout"), opt("imageSize")});
+    add("ImageTextLarge", "ImageTextLarge(src: string, alt?: string, title: string, subtitle?: string, bold?: boolean)",
+        "A full-width banner image above a bold title and optional subtitle. src must be a real image URL.",
+        {req("src"), opt("alt"), req("title"), opt("subtitle"), opt("bold")});
+    const char* trendSig = "trend?: {direction: \"up\" | \"down\", value: number})";
+    add("MetricIndicatorInline", (std::string("MetricIndicatorInline(value: string, subtext?: string, ") + trendSig).c_str(),
+        "Headline metric value with an optional +/- percentage trend and subtext, all on one line.",
+        {req("value"), opt("subtext"), opt("trend")});
+    add("MetricIndicatorWithStrikethrough", (std::string("MetricIndicatorWithStrikethrough(value: string, subtext?: string, previousValue?: string, ") + trendSig).c_str(),
+        "Headline metric value with an optional struck-through previousValue, a +/- percentage trend, and subtext below.",
+        {req("value"), opt("subtext"), opt("previousValue"), opt("trend")});
+    // Every card block takes (items, layout, responsive, action, gap)
+    auto cardBlock = [&](const char* name, const char* item, const char* layouts, const char* desc) {
+        add(name, (std::string(name) + "(items: " + item + "[], layout?: " + layouts +
+                   ", responsive?: boolean, action?: ActionExpression, gap?: number | string)").c_str(), desc,
+            {req("items", PropType::Array), opt("layout"), opt("responsive"), act("action"), opt("gap")});
+    };
+    const char* gridOrCarousel = "\"grid\" | \"carousel\"";
+    add("SnippetCardItem", "SnippetCardItem(id?: string, lhs: IconText | ImageText, rhs?: Text | BoldText)",
+        "One row-style snippet card: a label on the left (IconText or ImageText) and an optional value on the right (Text or BoldText).",
+        {opt("id"), req("lhs"), opt("rhs")});
+    cardBlock("SnippetCardBlock", "SnippetCardItem", "\"grid\"",
+              "A responsive grid of compact label/value cards (2 per row) for showing several short facts side by side; optionally clickable with a shared action.");
+    add("OverviewCardItem", "OverviewCardItem(id?: string, top: IconText | ImageText | Text, bottom?: MetricIndicatorInline)",
+        "One overview card: a heading slot at the top (IconText, ImageText or Text) and an optional MetricIndicatorInline at the bottom.",
+        {opt("id"), req("top"), opt("bottom")});
+    cardBlock("OverviewCardBlock", "OverviewCardItem", gridOrCarousel,
+              "A grid or horizontal carousel of compact overview cards, each with a heading (icon/image/text) on top and an inline metric below; optionally clickable with a shared action.");
+    add("ContextCardItem", "ContextCardItem(id?: string, title: string | Tag, body?: string, bgColor?: \"gray\", bgImageSrc?: string, bgImageAlt?: string)",
+        "A single card inside a ContextCardBlock: a title (plain string or Tag), an optional markdown body, and an optional gray tint or background image.",
+        {opt("id"), req("title"), opt("body"), opt("bgColor"), opt("bgImageSrc"), opt("bgImageAlt")});
+    cardBlock("ContextCardBlock", "ContextCardItem", gridOrCarousel,
+              "A grid or carousel of compact tinted context cards (title or tag plus a short bold body); an optional action makes every card clickable.");
+    add("CompositeCardItem", "CompositeCardItem(id?: string, header?: IconText | ImageText | ImageTextLarge | Text | Image, body?: (Text | BoldText | MetricIndicatorInline | IconText | Image | AreaChart | BarChart | LineChart | ListBlock | TagBlock | EntityList)[], footer?: {price?: BoldText | MetricIndicatorWithStrikethrough, button?: Button})",
+        "A single card inside a CompositeCardBlock: an optional header (icon/image/text), a stack of body elements (text, metrics, charts, lists, tags), and an optional price/button footer.",
+        {opt("id"), opt("header"), opt("body"), opt("footer")});
+    cardBlock("CompositeCardBlock", "CompositeCardItem", gridOrCarousel,
+              "A two-per-row grid or carousel of rich cards, each with an optional header, stacked body content (text, metrics, charts, lists, tags) and a price/button footer; an optional action makes every card clickable.");
+    add("VisualCardItem", "VisualCardItem(body: BoldText, id?: string, bgImageSrc?: string, tag?: Tag, bgImageAlt?: string)",
+        "A single photo-first card inside a VisualCardBlock: a BoldText body panel, an optional Tag, and a background image (bgImageSrc must be a real URL; bgImageAlt is its alt text).",
+        {req("body"), opt("id"), opt("bgImageSrc"), opt("tag"), opt("bgImageAlt")});
+    cardBlock("VisualCardBlock", "VisualCardItem", gridOrCarousel,
+              "A grid or carousel of photo-first cards: a full-bleed background image with a tag on top and a bold text panel at the bottom; an optional action makes every card clickable.");
 
     // ---- Charts ----
     const char* barSig = "(labels: string[], series: Series[], variant?: \"grouped\" | \"stacked\", xLabel?: string, yLabel?: string, height?: number)";
@@ -479,6 +539,13 @@ LibrarySpec createStandard3DSLibrary() {
     add("SingleStackedBarChart", "SingleStackedBarChart(labels: string[], values: number[])", "One stacked bar",
         {req("labels", PropType::Array), opt("values")});
     add("Slice", "Slice(category: string, value: number)", "One slice", {req("category"), req("value")});
+    add("ScatterChart", "ScatterChart(datasets: ScatterSeries[], xLabel?: string, yLabel?: string)",
+        "X/Y scatter plot; use for correlations, distributions, and clustering",
+        {req("datasets", PropType::Array), opt("xLabel"), opt("yLabel")});
+    add("ScatterSeries", "ScatterSeries(name: string, points: Point[])", "Named dataset",
+        {req("name"), req("points", PropType::Array)});
+    add("Point", "Point(x: number, y: number, z?: number)", "Data point with numeric coordinates",
+        {req("x"), req("y"), opt("z")});
 
     // ---- Forms ----
     add("Form", "Form(name: string, buttons: Buttons, fields: FormControl[])", "Form with validation and submit buttons",
@@ -508,6 +575,22 @@ LibrarySpec createStandard3DSLibrary() {
         {str("name", true), req("items", PropType::Array), opt("variant"), bind("value")});
     add("SwitchItem", "SwitchItem(label?: string, description?: string, name?: string, defaultChecked?: boolean)", "One toggle",
         {opt("label"), opt("description"), opt("name"), opt("defaultChecked")});
+    // Chips (default type "multiple") and OptionCards (default "single") share one signature shape
+    auto choiceGroup = [&](const char* name, const char* item, const char* desc) {
+        add(name, (std::string(name) + "(name: string, type?: \"single\" | \"multiple\", items?: " + item +
+                   "[], rules?: {required?, ...}, defaultValue?: string | string[])").c_str(), desc,
+            {str("name", true), opt("type"), opt("items", PropType::Array), opt("rules"), opt("defaultValue")});
+    };
+    add("ChipItem", "ChipItem(value: string, label: string, icon?: Icon, disabled?: boolean)",
+        "A single selectable chip inside a Chips group, with a value, label and optional icon.",
+        {req("value"), req("label"), opt("icon"), opt("disabled")});
+    choiceGroup("Chips", "ChipItem",
+                "A form field of compact selectable chips for choosing one or many short options; the selection is stored under `name`.");
+    add("OptionCard", "OptionCard(value: string, title: string, subtitle?: string, topContent?: Icon | Image, disabled?: boolean)",
+        "A single selectable card inside an OptionCards group, with a value, title, optional subtitle and an optional Icon or Image on top.",
+        {req("value"), req("title"), opt("subtitle"), opt("topContent"), opt("disabled")});
+    choiceGroup("OptionCards", "OptionCard",
+                "A form field of selectable cards (title, optional subtitle, optional icon or image) laid out in a responsive grid for choosing one or many options; the selection is stored under `name`.");
 
     // ---- Buttons ----
     add("Button", "Button(label: string, action?: ActionExpression, variant?: \"primary\" | \"secondary\" | \"tertiary\", type?: \"normal\" | \"destructive\", size?: string)",
@@ -515,6 +598,9 @@ LibrarySpec createStandard3DSLibrary() {
         {req("label"), act("action"), opt("variant"), opt("type"), opt("size")});
     add("Buttons", "Buttons(buttons: Button[], direction?: \"row\" | \"column\")", "Button group",
         {req("buttons", PropType::Array), opt("direction")});
+    add("IconButton", "IconButton(name: string, icon: Icon, action?: ActionExpression, variant?: \"primary\" | \"secondary\" | \"tertiary\", size?: \"extra-small\" | \"small\" | \"medium\" | \"large\", shape?: \"square\" | \"circle\")",
+        "Icon-only button. name is the accessible label and the action label; icon is an Icon; action fires on click.",
+        {req("name"), req("icon"), act("action"), opt("variant"), opt("size"), opt("shape")});
 
     // ---- 3DS additions ----
     add("DualScreen", "DualScreen(top: Component[], bottom: Component[])",

@@ -1,4 +1,5 @@
-// Display content: Image, Markdown, Header, Separator, Text, Tag, TagBlock, Callout, Metric, ProgressBar, CodeBlock, Table, Steps.
+// Display content: Image, Markdown, Header, Separator, Text, Tag, TagBlock, Callout, Metric, ProgressBar, CodeBlock, Table, Steps,
+// and the card building blocks Icon, MediaText (IconText / ImageText / ImageTextLarge), TextBlock (Text / BoldText), MetricIndicator.
 #include "openui3ds/renderer.hpp"
 #include "renderer_internal.hpp"
 #include "openui3ds/markdown.hpp"
@@ -11,6 +12,96 @@
 namespace openui3ds {
 
 using namespace detail;
+
+namespace detail {
+
+std::vector<float> tableColumnWidths(const std::vector<float>& hints, float totalW) {
+    float known = 0.0f;
+    size_t nKnown = 0;
+    for (float h : hints) if (h > 0.0f) { known += h; ++nKnown; }
+    float avg = nKnown ? known / static_cast<float>(nKnown) : 1.0f;
+    std::vector<float> w;
+    float sum = 0.0f;
+    for (float h : hints) { w.push_back(h > 0.0f ? h : avg); sum += w.back(); }
+    for (float& v : w) v *= totalW / std::max(1e-3f, sum);
+    return w;
+}
+
+float drawTableGrid(Canvas& canvas, const Theme& theme, float x, float y, const std::vector<float>& colW,
+                    const std::vector<std::string>& headers, size_t nRows, float rowH, float depth,
+                    const std::function<GridCell(size_t row, size_t col)>& cell) {
+    float w = 0.0f;
+    for (float cw : colW) w += cw;
+    float totalH = rowH * static_cast<float>(nRows + 1);
+    float ty = 3.0f + (rowH - 16.0f) * 0.5f;
+    canvas.drawRoundedRect(x, y, w, totalH, 4.0f, theme.surface, depth);
+    canvas.drawRect(x, y, w, rowH, theme.surfaceAlt, depth);
+    for (size_t ri = 1; ri < nRows; ri += 2) {
+        canvas.drawRect(x, y + rowH * static_cast<float>(ri + 1), w, rowH, theme.surfaceAlt.withAlpha(90), depth);
+    }
+    float cx = x;
+    for (size_t ci = 0; ci < colW.size(); ++ci) {
+        float cw = colW[ci];
+        if (ci < headers.size()) {
+            canvas.drawText(cx + 4.0f, y + ty, 0.38f, theme.info, truncateText(canvas, headers[ci], 0.38f, cw - 8.0f), depth + 0.5f);
+        }
+        for (size_t ri = 0; ri < nRows; ++ri) {
+            float ry = y + rowH * static_cast<float>(ri + 1);
+            GridCell gc = cell(ri, ci);
+            canvas.drawText(cx + 4.0f, ry + ty, 0.36f, gc.color, truncateText(canvas, gc.text, 0.36f, cw - 8.0f), depth);
+            if (gc.highlight) canvas.drawRectOutline(cx + 1.0f, ry + 1.0f, cw - 2.0f, rowH - 2.0f, 1.5f, theme.focusRing, depth + 0.5f);
+        }
+        cx += cw;
+    }
+    canvas.drawRectOutline(x, y, w, totalH, 1.0f, theme.border, depth);
+    return totalH;
+}
+
+} // namespace detail
+
+float Renderer::drawWrapped(Canvas& canvas, const std::string& text, float x, float y, float maxW, float scale,
+                            Color color, float depth, bool bold, size_t maxLines, bool alignRight) {
+    auto lines = wrapText(canvas, text, scale, maxW - (bold ? 1.0f : 0.0f));
+    if (maxLines > 0 && lines.size() > maxLines) {
+        lines.resize(maxLines);
+        lines.back() = truncateText(canvas, lines.back() + " ...", scale, maxW);
+    }
+    float lh = canvas.measureTextHeight(scale) + 2.0f;
+    float cy = y;
+    for (const auto& l : lines) {
+        float lx = alignRight ? x + maxW - canvas.measureTextWidth(l, scale) - (bold ? 1.0f : 0.0f) : x;
+        drawText2(canvas, lx, cy, scale, color, l, depth, bold);
+        cy += lh;
+    }
+    return cy - y;
+}
+
+void Renderer::drawImageFit(Canvas& canvas, const std::string& src, float x, float y, float w, float h, float depth) {
+    const ImageCache::Image* img = src.empty() ? nullptr : &images_.request(src);
+    canvas.drawRoundedRect(x, y, w, h, 4.0f, theme_.surfaceAlt, depth);
+    if (img && img->state == ImageCache::State::Ready && img->width > 0 && img->height > 0) {
+        float aspect = static_cast<float>(img->height) / static_cast<float>(img->width);
+        float dw = w, dh = w * aspect;
+        if (dh > h) { dh = h; dw = h / aspect; }
+        canvas.drawTexture(img->texture, x + (w - dw) * 0.5f, y + (h - dh) * 0.5f, dw, dh, depth + 0.3f);
+        return;
+    }
+    drawIcon(canvas, "image", "", x + w * 0.5f, y + h * 0.5f, std::min({w, h, 30.0f}) * 0.7f, theme_.textMuted, depth + 0.3f);
+}
+
+void Renderer::drawIconBadge(Canvas& canvas, const std::string& icon, const std::string& category,
+                             const std::string& variant, float x, float y, float size, float depth) {
+    Color bg = theme_.surfaceAlt, fg = theme_.textPrimary;
+    if (variant == "inverted") { bg = theme_.textPrimary; fg = theme_.bgTop; }
+    else if (variant == "filled") { bg = theme_.primary; }
+    else if (variant == "soft") { bg = theme_.primary.withAlpha(60); fg = theme_.primaryHover; }
+    else if (variant == "info" || variant == "success" || variant == "warning" || variant == "danger") {
+        fg = theme_.tagColor(variant);
+        bg = fg.withAlpha(50);
+    }
+    canvas.drawRoundedRect(x, y, size, size, size * 0.3f, bg, depth);
+    drawIcon(canvas, icon, category, x + size * 0.5f, y + size * 0.5f, size * 0.62f, fg, depth + 0.3f);
+}
 
 std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]] openui::Session& session, const openui::Value& node,
         float x, float y, float maxW, float baseDepth,
@@ -272,46 +363,26 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
     if (t == "Table") {
         const openui::Value* cols = node.getProp("columns");
         if (!cols || !cols->isArray() || !cols->arrVal || cols->arrVal->empty()) return 0.0f;
-        size_t nCols = cols->arrVal->size();
+        std::vector<std::string> headers;
         size_t nRows = 0;
         for (const auto& col : *cols->arrVal) {
+            headers.push_back(col.getPropString("label"));
             const openui::Value* d = col.getProp("data");
             if (d && d->isArray() && d->arrVal) nRows = std::max(nRows, d->arrVal->size());
         }
-        float rowH = 16.0f;
-        float colW = maxW / static_cast<float>(nCols);
         std::string tableTitle = node.getPropString("title");
         float titleH = 0.0f;
         if (!tableTitle.empty()) {
             canvas.drawText(x, y, 0.42f, theme_.textPrimary, truncateText(canvas, tableTitle, 0.42f, maxW), baseDepth);
             titleH = 16.0f;
-            y += titleH;
         }
-        float totalH = rowH * static_cast<float>(nRows + 1);
-
-        canvas.drawRoundedRect(x, y, maxW, totalH, 4.0f, theme_.surface, baseDepth);
-        canvas.drawRect(x, y, maxW, rowH, theme_.surfaceAlt, baseDepth);
-
-        for (size_t ci = 0; ci < nCols; ++ci) {
-            const auto& col = (*cols->arrVal)[ci];
-            float cx = x + static_cast<float>(ci) * colW;
-            canvas.drawText(cx + 4.0f, y + 3.0f, 0.38f, theme_.info,
-                            truncateText(canvas, col.getPropString("label"), 0.38f, colW - 8.0f), baseDepth + 0.5f);
-            const openui::Value* d = col.getProp("data");
-            for (size_t ri = 0; ri < nRows; ++ri) {
-                float ry = y + rowH * static_cast<float>(ri + 1);
-                if (ci == 0 && (ri % 2 == 1)) {
-                    canvas.drawRect(x, ry, maxW, rowH, theme_.surfaceAlt.withAlpha(90), baseDepth);
-                }
-                if (d && d->isArray() && d->arrVal && ri < d->arrVal->size()) {
-                    std::string cell = (*d->arrVal)[ri].toDisplayString();
-                    canvas.drawText(cx + 4.0f, ry + 3.0f, 0.36f, theme_.textPrimary,
-                                    truncateText(canvas, cell, 0.36f, colW - 8.0f), baseDepth);
-                }
-            }
-        }
-        canvas.drawRectOutline(x, y, maxW, totalH, 1.0f, theme_.border, baseDepth);
-        return totalH + titleH;
+        auto colW = tableColumnWidths(std::vector<float>(headers.size(), 0.0f), maxW);
+        return titleH + drawTableGrid(canvas, theme_, x, y + titleH, colW, headers, nRows, 16.0f, baseDepth,
+                                      [&](size_t ri, size_t ci) {
+            const openui::Value* d = (*cols->arrVal)[ci].getProp("data");
+            bool has = d && d->isArray() && d->arrVal && ri < d->arrVal->size();
+            return GridCell{has ? (*d->arrVal)[ri].toDisplayString() : "", theme_.textPrimary};
+        });
     }
 
     // --- Steps (numbered markers joined by a line, title and details beside each) ---
@@ -353,6 +424,103 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, [[maybe_unused]
             cy += rowH + 6.0f;
         }
         return std::max(0.0f, cy - y - 6.0f);
+    }
+
+    // --- Icon: a vector glyph standing in for the lucide icon ---
+    if (t == "Icon") {
+        drawIcon(canvas, node.getPropString("name"), node.getPropString("category"), x + 9.0f, y + 9.0f, 16.0f,
+                 theme_.textPrimary, baseDepth + 0.5f);
+        return 18.0f;
+    }
+
+    // --- MediaText: IconText (icon badge), ImageText (thumbnail) or ImageTextLarge (banner) with a title ---
+    if (t == "MediaText") {
+        std::string src = node.getPropString("src");
+        std::string title = node.getPropString("title");
+        std::string sub = node.getPropString("subtitle");
+        std::string layout = node.getPropString("layout");
+        bool bold = node.getPropBool("bold");
+        float d = baseDepth + 0.5f;
+        auto drawTitles = [&](Canvas& cv, float tx, float ty, float tw) {
+            float h = drawWrapped(cv, title, tx, ty, tw, 0.42f, theme_.textPrimary, d, bold, 2);
+            if (!sub.empty()) h += drawWrapped(cv, sub, tx, ty + h, tw, 0.34f, theme_.textSecondary, d, false, 2);
+            return h;
+        };
+        if (layout == "banner") {
+            float bh = std::min(maxW * 0.5f, isTopScreen ? 96.0f : 72.0f);
+            drawImageFit(canvas, src, x, y, maxW, bh, baseDepth);
+            return bh + 4.0f + drawTitles(canvas, x, y + bh + 4.0f, maxW);
+        }
+        std::string sz = node.getPropString("size");
+        float side = !src.empty() ? std::clamp(static_cast<float>(node.getPropNumber("imageSize", 28.0)), 16.0f, 64.0f)
+                   : (sz == "xs") ? 14.0f : (sz == "s" || sz == "sm") ? 18.0f : (sz == "l" || sz == "lg") ? 28.0f
+                   : (sz == "xl") ? 34.0f : 22.0f;
+        if (!src.empty()) drawImageFit(canvas, src, x, y, side, side, d);
+        else drawIconBadge(canvas, node.getPropString("icon"), node.getPropString("category"),
+                           node.getPropString("variant"), x, y, side, d);
+        if (layout == "vertical") return side + 4.0f + drawTitles(canvas, x, y + side + 4.0f, maxW);
+        float tw = maxW - side - 6.0f;
+        MeasureCanvas dry(canvas);
+        float ty = y + std::max(0.0f, (side - drawTitles(dry, 0.0f, 0.0f, tw)) * 0.5f); // centre short titles on the badge
+        return std::max(side, (ty - y) + drawTitles(canvas, x + side + 6.0f, ty, tw));
+    }
+
+    // --- TextBlock: official Text / BoldText, a line with optional subtext (green/red for metrics) ---
+    if (t == "TextBlock") {
+        std::string size = node.getPropString("size");
+        float sc = (size == "xs") ? 0.36f : (size == "md") ? 0.50f : (size == "lg") ? 0.58f : 0.42f;
+        std::string tone = node.getPropString("tone");
+        Color subCol = (tone == "positive") ? theme_.success : (tone == "negative") ? theme_.danger : theme_.textSecondary;
+        bool right = (node.getPropString("align") == "right");
+        float h = drawWrapped(canvas, node.getPropString("text"), x, y, maxW, sc, theme_.textPrimary, baseDepth,
+                              node.getPropBool("bold"), 0, right);
+        std::string sub = node.getPropString("subtext");
+        if (!sub.empty()) h += drawWrapped(canvas, sub, x, y + h, maxW, 0.34f, subCol, baseDepth, false, 0, right);
+        return std::max(h, canvas.measureTextHeight(sc) + 2.0f);
+    }
+
+    // --- MetricIndicator: big value, struck-through previous value, +/- trend arrow, subtext ---
+    if (t == "MetricIndicator") {
+        bool isInline = node.getPropBool("inline");
+        float vs = isInline ? 0.52f : 0.60f;
+        float d = baseDepth + (isTopScreen ? 0.8f : 0.0f);
+        std::string value = truncateText(canvas, node.getPropString("value"), vs, maxW - 2.0f);
+        float vh = canvas.measureTextHeight(vs);
+        float sy = y + vh - canvas.measureTextHeight(0.38f) - 1.0f; // small text sits on the value's baseline
+        drawText2(canvas, x, y, vs, theme_.textPrimary, value, d, true);
+        float cx = x + canvas.measureTextWidth(value, vs) + 7.0f;
+        std::string prev = node.getPropString("previous");
+        if (!prev.empty()) {
+            float pw = canvas.measureTextWidth(prev, 0.38f);
+            canvas.drawText(cx, sy, 0.38f, theme_.textMuted, prev, baseDepth);
+            canvas.drawRect(cx, sy + canvas.measureTextHeight(0.38f) * 0.5f, pw, 1.0f, theme_.textMuted, baseDepth);
+            cx += pw + 6.0f;
+        }
+        std::string trend = node.getPropString("trend");
+        const openui::Value* tv = node.getProp("trendValue");
+        if (!trend.empty() || tv) {
+            bool down = (trend == "down");
+            Color tc = down ? theme_.danger : theme_.success;
+            float ay = sy + canvas.measureTextHeight(0.38f) * 0.5f;
+            if (down) canvas.drawTriangle(cx, ay - 3.0f, cx + 8.0f, ay - 3.0f, cx + 4.0f, ay + 3.0f, tc, d);
+            else canvas.drawTriangle(cx, ay + 3.0f, cx + 8.0f, ay + 3.0f, cx + 4.0f, ay - 3.0f, tc, d);
+            cx += 10.0f;
+            if (tv) {
+                std::string pct = std::string(down ? "-" : "+") + openui::jsNumberToString(std::fabs(tv->toNumber())) + "%";
+                canvas.drawText(cx, sy, 0.38f, tc, pct, d);
+                cx += canvas.measureTextWidth(pct, 0.38f) + 6.0f;
+            }
+        }
+        float h = vh + 2.0f;
+        std::string sub = node.getPropString("subtext");
+        if (!sub.empty()) {
+            if (isInline && cx + canvas.measureTextWidth(sub, 0.36f) <= x + maxW) {
+                canvas.drawText(cx, sy, 0.36f, theme_.textSecondary, sub, baseDepth);
+            } else {
+                h += drawWrapped(canvas, sub, x, y + h, maxW, 0.36f, theme_.textSecondary, baseDepth);
+            }
+        }
+        return h;
     }
 
     return std::nullopt;

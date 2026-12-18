@@ -364,6 +364,64 @@ static void runNormalizeTests() {
     assert(typeOf(*li.getProp("trailing")) == "Tag");
     assert(child(root, "children", 2).getPropString("title") == "Share");
 
+    // Cards, Chips / OptionCards, IconButton, EditableTable and ScatterChart (openui PR #1182)
+    root = parseNormalized(
+        "root = Stack([snip, chips, oc, ib, et, sc, ov])\n"
+        "snip = SnippetCardBlock([SnippetCardItem(\"a\", IconText(Icon(\"map-pin\"), \"info\", \"s\", \"Capital\"), Text(\"text\", \"Paris\")), "
+        "SnippetCardItem(\"b\", ImageText(\"x.png\", null, \"Pop\"), BoldText(\"number\", \"68M\", \"+2%\", \"metric\"))], \"grid\", true, @ToAssistant(\"More\"))\n"
+        "chips = Chips(\"topics\", null, [ChipItem(\"t\", \"Tech\", Icon(\"code\"))], null, [\"t\"])\n"
+        "oc = OptionCards(\"plan\", null, [OptionCard(\"pro\", \"Pro\", \"All\", Image(\"Pro\", \"p.png\"))])\n"
+        "ib = IconButton(\"Delete\", Icon(\"trash\"), null, \"tertiary\", \"small\", \"circle\")\n"
+        "et = EditableTable(\"inv\", [{type: \"number\", key: \"qty\", header: \"Qty\"}], [{id: \"r1\", values: [3]}])\n"
+        "sc = ScatterChart([ScatterSeries(\"A\", [Point(1, 2), Point(3, 4, 5)]), {name: \"B\", points: [{x: 0, y: 1}]}], \"X\", \"Y\")\n"
+        "ov = OverviewCardBlock([OverviewCardItem(\"o1\", Text(\"text\", \"Churn\")), "
+        "OverviewCardItem(\"o2\", Text(\"text\", \"MRR\"), MetricIndicatorInline(\"$4k\", null, {direction: \"down\", value: 3}))], \"carousel\")\n");
+    const Value& snip = child(root, "children", 0);
+    assert(typeOf(snip) == "CardGrid" && snip.getPropNumber("columns") == 2.0);
+    const Value& snipA = child(snip, "items", 0);
+    assert(typeOf(snipA) == "CardItem" && snipA.getPropString("kind") == "snippet" && snipA.getPropString("title") == "Capital");
+    assert(typeOf(child(snipA, "parts", 0)) == "MediaText" && child(snipA, "parts", 0).getPropString("icon") == "map-pin");
+    const Value& paris = child(snipA, "parts", 1);
+    assert(typeOf(paris) == "TextBlock" && paris.getPropString("text") == "Paris" && paris.getPropString("align") == "right");
+    const Value* itemAct = snipA.getProp("action"); // the block's action, with this item's context
+    assert(itemAct && itemAct->isAction() && itemAct->actVal->actions[0].args.size() == 2);
+    std::string ctx = itemAct->actVal->actions[0].args[1].toDisplayString();
+    assert(ctx.find("Selected item: ") == 0 && ctx.find("Capital") != std::string::npos);
+    const Value& pop = child(child(snip, "items", 1), "parts", 1);
+    assert(pop.getPropBool("bold") && pop.getPropString("tone") == "positive" && pop.getPropString("subtext") == "+2%");
+    const Value& chips = child(root, "children", 1);
+    assert(typeOf(chips) == "ChoiceGroup" && chips.getPropBool("multiple") && chips.getPropString("style") == "chips");
+    assert(child(chips, "items", 0).getPropString("icon") == "code" && chips.getProp("defaultValue")->isArray());
+    const Value& oc = child(root, "children", 2);
+    assert(typeOf(oc) == "ChoiceGroup" && !oc.getPropBool("multiple") && oc.getPropString("style") == "cards");
+    assert(child(oc, "items", 0).getPropString("label") == "Pro" && child(oc, "items", 0).getPropString("src") == "p.png");
+    const Value& ib = child(root, "children", 3);
+    assert(typeOf(ib) == "Button" && ib.getPropString("label") == "Delete" && ib.getPropString("icon") == "trash");
+    assert(ib.getPropString("variant") == "secondary" && ib.getPropString("shape") == "circle");
+    assert(typeOf(child(root, "children", 4)) == "EditableTable" && child(root, "children", 4).getPropString("name") == "inv");
+    const Value& sc = child(root, "children", 5);
+    assert(typeOf(sc) == "ScatterChart" && sc.getProp("datasets")->arrVal->size() == 2);
+    assert(child(child(sc, "datasets", 0), "points", 1).getField("z")->toNumber() == 5.0);
+    assert(child(sc, "datasets", 1).getPropString("name") == "B" && child(sc, "datasets", 1).getProp("points")->arrVal->size() == 1);
+    const Value& ov = child(root, "children", 6); // layout "carousel" pages through the cards
+    assert(typeOf(ov) == "Carousel" && ov.getProp("slides")->arrVal->size() == 2);
+    const Value& metric = child(child(ov, "slides", 1), "parts", 1);
+    assert(typeOf(metric) == "MetricIndicator" && metric.getPropString("trend") == "down");
+    assert(metric.getPropNumber("trendValue") == 3.0 && metric.getPropBool("inline"));
+
+    // CompositeCardItem's footer is a plain object, so its price and button are normalized too
+    root = parseNormalized(
+        "root = CompositeCardBlock([p1, p2])\n"
+        "p1 = CompositeCardItem(\"p1\", ImageTextLarge(\"a.png\", null, \"Pro\"), [Text(\"text\", \"Fast\")], "
+        "{price: MetricIndicatorWithStrikethrough(\"$49\", null, \"$59\"), button: Button(\"Buy\", null, \"tertiary\")})\n"
+        "p2 = CompositeCardItem(\"p2\")\n");
+    const Value& p1 = child(root, "items", 0);
+    assert(p1.getPropString("kind") == "composite" && p1.getProp("parts")->arrVal->size() == 2);
+    assert(child(p1, "parts", 0).getPropString("layout") == "banner");
+    assert(typeOf(*p1.getProp("price")) == "MetricIndicator" && p1.getProp("price")->getPropString("previous") == "$59");
+    assert(typeOf(*p1.getProp("button")) == "Button" && p1.getProp("button")->getPropString("variant") == "secondary");
+    assert(child(root, "items", 1).getProp("parts")->arrVal->empty());
+
     // Every bundled example program parses without diagnostics
     for (const char* dir : {"examples", "../examples"}) {
         if (!fs::exists(dir)) continue;

@@ -49,7 +49,9 @@ struct InteractiveWidget {
         DateCell,     // a day in the calendar; extraData = "YYYY-MM-DD"
         DateNav,      // calendar month arrows; extraData = -1 or +1
         CarouselNav,  // extraData = {delta, count}; id = carousel state key
-        Dismiss       // closes the calendar or the open Modal
+        Dismiss,      // closes the calendar or the open Modal
+        Choice,       // a Chips chip or OptionCards card; extraData = {value, multiple, selected[], type}
+        TableCell     // EditableTable cell, Reset or Save; id = table name, extraData = {op, row, col}
     };
     Kind kind = Kind::Button;
     Rect bounds;
@@ -161,6 +163,8 @@ private:
     std::vector<InteractiveWidget> dockWidgets_;
     std::vector<std::pair<std::string, std::string>> extractedLinks_; // (label, url) from inline citations
     std::unordered_map<std::string, std::string> localTabState_;
+    // EditableTable working copies ({id, values}[] rows) until Save writes them to the form
+    std::unordered_map<std::string, openui::Value> tableEdits_;
 
     // Calendar overlay opened by a DatePicker field (drawn over the bottom screen)
     struct DatePickerOverlay {
@@ -241,6 +245,22 @@ private:
                          float depth, float scale, Color color, bool isTopScreen);
     float drawSpans(Canvas& canvas, const std::vector<md::Span>& spans, float x, float y, float maxW,
                     float scale, Color color, float depth, bool isTopScreen, uint8_t extraStyle = 0);
+
+    // Shared drawing helpers (renderer_content.cpp): wrapped text, an image fitted into a box
+    // (a placeholder while it loads), and the colored round badge behind an Icon
+    float drawWrapped(Canvas& canvas, const std::string& text, float x, float y, float maxW, float scale,
+                      Color color, float depth, bool bold = false, size_t maxLines = 0, bool alignRight = false);
+    void drawImageFit(Canvas& canvas, const std::string& src, float x, float y, float w, float h, float depth);
+    void drawIconBadge(Canvas& canvas, const std::string& icon, const std::string& category,
+                       const std::string& variant, float x, float y, float size, float depth);
+
+    // renderer_layout.cpp: one card of a card block; minH stretches it to its grid row
+    float renderCardItem(Canvas& canvas, openui::Session& session, const openui::Value& item,
+                         float x, float y, float w, float minH, float depth,
+                         const std::string& enclosingForm, bool collectHits, bool isTopScreen);
+    bool cardItemHasControls(const openui::Value& item) const;
+    // renderer_forms.cpp: an EditableTable's rows as edited so far
+    openui::Value editableTableRows(const openui::Value& table, openui::Session& session) const;
 
     float measureNodeHeight(Canvas& canvas, openui::Session& session, const openui::Value& node,
                             float maxW, const std::string& enclosingForm,

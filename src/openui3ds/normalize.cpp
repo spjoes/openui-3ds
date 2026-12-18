@@ -180,6 +180,119 @@ bool isButtonsLike(const Value* p) {
     return true;
 }
 
+// Copy of a component with some props added or replaced
+Value withProps(const Value& v, std::initializer_list<std::pair<const char*, Value>> extra) {
+    if (!v.isComponent() || !v.compVal) return v;
+    ComponentInstance ci = *v.compVal;
+    for (const auto& kv : extra) {
+        auto it = std::find_if(ci.props.begin(), ci.props.end(), [&](const auto& p) { return p.first == kv.first; });
+        if (it != ci.props.end()) it->second = kv.second;
+        else ci.props.emplace_back(kv.first, kv.second);
+    }
+    return Value::makeComponent(std::move(ci));
+}
+
+Value flag(bool on) { return on ? Value::makeBool(true) : Value::makeNull(); }
+
+// An Icon component (already normalized) or a bare icon name
+std::string iconName(const Value* p) {
+    if (p && isComp(*p, "Icon")) return p->getPropString("name");
+    return (p && p->isString()) ? p->strVal : "";
+}
+
+// Official Text / BoldText(variant, value, subtext, subtextVariant, size) -> TextBlock
+Value textBlock(const std::string& stmt, const std::string& variant, const std::string& value,
+                const std::string& sub, const std::string& subVariant, const std::string& size, bool bold) {
+    std::string tone;
+    if (subVariant == "metric" && !sub.empty()) tone = sub[0] == '+' ? "positive" : sub[0] == '-' ? "negative" : "";
+    return make("TextBlock", stmt, {{"text", s(stripInlineMarkdown(value))}, {"subtext", s(sub)}, {"tone", s(tone)},
+                                    {"size", s(size)}, {"bold", flag(bold || variant == "number")}});
+}
+
+// MetricIndicatorInline / MetricIndicatorWithStrikethrough -> MetricIndicator
+Value metricIndicator(const Value& n, const std::string& stmt, bool isInline) {
+    const Value* trend = prop(n, "trend");
+    const Value* dir = (trend && trend->isObject()) ? trend->getField("direction") : nullptr;
+    const Value* pct = (trend && trend->isObject()) ? trend->getField("value") : nullptr;
+    return make("MetricIndicator", stmt, {{"value", s(str(n, "value"))}, {"subtext", s(str(n, "subtext"))},
+                                          {"previous", s(str(n, "previousValue"))},
+                                          {"trend", s(dir ? dir->toDisplayString() : "")},
+                                          {"trendValue", pct ? Value::makeNumber(pct->toNumber()) : Value::makeNull()},
+                                          {"inline", flag(isInline)}});
+}
+
+// The text a card item part is known by (IconText/ImageText title, TextBlock text, Tag text)
+std::string titleOf(const Value* p) {
+    if (!p) return "";
+    if (p->isString()) return p->strVal;
+    for (const char* key : {"title", "text", "value"}) {
+        std::string v = p->isComponent() ? p->getPropString(key) : "";
+        if (!v.empty()) return v;
+    }
+    return "";
+}
+
+Value cardItem(const std::string& stmt, const char* kind, const std::string& id, const std::string& title,
+               Array parts, std::initializer_list<std::pair<const char*, Value>> extra = {}) {
+    Array kept;
+    for (auto& p : parts) if (p.isComponent()) kept.push_back(std::move(p));
+    Value item = make("CardItem", stmt, {{"kind", s(kind)}, {"id", s(id)}, {"title", s(title)},
+                                         {"parts", Value::makeArray(std::move(kept))}});
+    ComponentInstance ci = *item.compVal;
+    for (const auto& kv : extra) {
+        if (!kv.second.isNull() && !(kv.second.isString() && kv.second.strVal.empty())) ci.props.emplace_back(kv.first, kv.second);
+    }
+    return Value::makeComponent(std::move(ci));
+}
+
+// A card block's shared action, with this item's context appended to each ToAssistant step
+// (official withItemContext: "Selected item: {...}")
+Value withItemContext(const Value& action, const Value& item, size_t index) {
+    openui::ActionList list = *action.actVal;
+    Object ctx{{"itemIndex", Value::makeNumber(static_cast<double>(index))}};
+    if (std::string id = item.getPropString("id"); !id.empty()) ctx.emplace_back("itemId", s(id));
+    if (std::string title = item.getPropString("title"); !title.empty()) ctx.emplace_back("itemTitle", s(title));
+    std::string suffix = "Selected item: " + Value::makeObject(std::move(ctx)).toJson();
+    for (auto& a : list.actions) {
+        if (a.name != "ToAssistant") continue;
+        if (a.args.empty()) a.args.push_back(s(item.getPropString("title")));
+        bool hasContext = a.args.size() >= 2 && !a.args[1].isNull();
+        if (a.args.size() < 2) a.args.resize(2);
+        a.args[1] = s(hasContext ? a.args[1].toDisplayString() + "\n" + suffix : suffix);
+    }
+    return Value::makeAction(std::move(list));
+}
+
+// *CardBlock(items, layout, responsive, action, gap): a grid of CardItems, or the Carousel
+Value cardBlock(const Value& n, const std::string& stmt, size_t maxColumns) {
+    const Value* action = prop(n, "action");
+    bool hasAction = action && action->isAction() && action->actVal && !action->actVal->actions.empty();
+    Array items;
+    if (const Value* list = prop(n, "items"); isArr(list)) {
+        for (const auto& it : *list->arrVal) {
+            if (!isComp(it, "CardItem")) continue;
+            items.push_back(hasAction ? withProps(it, {{"action", withItemContext(*action, it, items.size())}}) : it);
+        }
+    }
+    if (str(n, "layout") == "carousel") {
+        return make("Carousel", stmt, {{"slides", Value::makeArray(std::move(items))}, {"variant", s("card")}});
+    }
+    double cols = static_cast<double>(std::max<size_t>(1, std::min(maxColumns, items.size())));
+    return make("CardGrid", stmt, {{"items", Value::makeArray(std::move(items))},
+                                   {"columns", Value::makeNumber(cols)}, {"gap", gapValue(prop(n, "gap"))}});
+}
+
+// Point components (already objects) or plain {x, y, z} objects
+Value scatterSeries(const std::string& stmt, const std::string& name, const Value* points) {
+    Array pts;
+    if (isArr(points)) {
+        for (const auto& p : *points->arrVal) {
+            if (p.isObject() && p.getField("x") && p.getField("y")) pts.push_back(p);
+        }
+    }
+    return make("ScatterSeries", stmt, {{"name", s(name)}, {"points", Value::makeArray(std::move(pts))}});
+}
+
 // ---------------------------------------------------------------------------
 // Per-component rewrites. `n` already has normalized children.
 // ---------------------------------------------------------------------------
@@ -345,14 +458,8 @@ Value transform(const Value& n) {
                     oneOf(second->strVal, {"body", "heading", "caption", "bold", "muted"}));
         if ((a == "text" || a == "number") && second && !ours) {
             // openuiLibrary Text(variant, value, subtext, subtextVariant, size)
-            std::string text = second->toDisplayString();
-            std::string sub = str(n, "subtext");
-            if (!sub.empty()) text += "  " + sub;
-            std::string size = str(n, "size");
-            std::string v = (size == "lg" || size == "md") ? "heading"
-                          : (size == "xs") ? "caption"
-                          : (a == "number") ? "bold" : "body";
-            return make("Text", stmt, {{"text", s(stripInlineMarkdown(text))}, {"variant", s(v)}});
+            return textBlock(stmt, a, second->toDisplayString(), str(n, "subtext"),
+                             str(n, "subtextVariant"), str(n, "size"), false);
         }
         return make("Text", stmt, {{"text", s(stripInlineMarkdown(a))},
                                    {"variant", second ? s(second->toDisplayString()) : Value::makeNull()}});
@@ -397,6 +504,75 @@ Value transform(const Value& n) {
         if (code.empty() || (looksLikeCode(lang) && !looksLikeCode(code))) std::swap(lang, code);
         return make("CodeBlock", stmt, {{"code", s(code)}, {"language", s(lang)}});
     }
+
+    // ---- Card building blocks ----
+    if (t == "BoldText") {
+        return textBlock(stmt, str(n, "variant"), str(n, "value"), str(n, "subtext"),
+                         str(n, "subtextVariant"), str(n, "size"), true);
+    }
+    if (t == "Icon") {
+        return make("Icon", stmt, {{"name", s(str(n, "name"))}, {"category", s(str(n, "category"))}});
+    }
+    if (t == "IconText") {
+        const Value* icon = prop(n, "icon");
+        return make("MediaText", stmt, {{"icon", s(iconName(icon))},
+                                        {"category", s(icon && icon->isComponent() ? icon->getPropString("category") : "")},
+                                        {"variant", s(str(n, "iconVariant"))}, {"size", s(str(n, "iconSize"))},
+                                        {"title", s(str(n, "title"))}, {"subtitle", s(str(n, "subtitle"))},
+                                        {"bold", copyOrNull(prop(n, "bold"))}, {"layout", s(str(n, "layout"))}});
+    }
+    if (t == "ImageText" || t == "ImageTextLarge") {
+        bool large = (t == "ImageTextLarge");
+        return make("MediaText", stmt, {{"src", s(str(n, "src"))}, {"alt", s(str(n, "alt"))},
+                                        {"title", s(str(n, "title"))}, {"subtitle", s(str(n, "subtitle"))},
+                                        {"bold", large ? Value::makeBool(true) : copyOrNull(prop(n, "bold"))},
+                                        {"layout", s(large ? "banner" : str(n, "layout"))},
+                                        {"imageSize", copyOrNull(prop(n, "imageSize"))}});
+    }
+    if (t == "MetricIndicatorInline") return metricIndicator(n, stmt, true);
+    if (t == "MetricIndicatorWithStrikethrough") return metricIndicator(n, stmt, false);
+
+    // ---- Card blocks: each item becomes a CardItem(kind, title, parts, ...) ----
+    if (t == "SnippetCardItem") {
+        const Value* lhs = prop(n, "lhs");
+        const Value* rhs = prop(n, "rhs");
+        // The value sits on the right in the smallest text size, like the official block
+        Value right = rhs ? withProps(*rhs, {{"align", s("right")}, {"size", s("xs")}}) : Value::makeNull();
+        return cardItem(stmt, "snippet", str(n, "id"), titleOf(lhs), {copyOrNull(lhs), right});
+    }
+    if (t == "OverviewCardItem") {
+        const Value* top = prop(n, "top");
+        return cardItem(stmt, "overview", str(n, "id"), titleOf(top), {copyOrNull(top), copyOrNull(prop(n, "bottom"))});
+    }
+    if (t == "ContextCardItem") {
+        const Value* title = prop(n, "title");
+        Value head = (title && title->isComponent()) ? *title
+                   : textBlock(stmt + "#t", "text", str(n, "title"), "", "", "xs", false);
+        Value body = make("Markdown", stmt + "#b", {{"text", s(str(n, "body"))}, {"size", s("small-heavy")}});
+        return cardItem(stmt, "context", str(n, "id"), titleOf(title), {head, body},
+                        {{"tint", s(str(n, "bgColor"))}, {"src", s(str(n, "bgImageSrc"))}, {"alt", s(str(n, "bgImageAlt"))}});
+    }
+    if (t == "CompositeCardItem") {
+        const Value* header = prop(n, "header");
+        Array parts{copyOrNull(header)};
+        if (const Value* body = prop(n, "body"); isArr(body)) parts.insert(parts.end(), body->arrVal->begin(), body->arrVal->end());
+        Value price, button;
+        if (const Value* footer = prop(n, "footer"); footer && footer->isObject()) { // objects aren't normalized on the way down
+            if (const Value* p = footer->getField("price")) price = normalizeTree(*p);
+            if (const Value* b = footer->getField("button")) button = normalizeTree(*b);
+        }
+        return cardItem(stmt, "composite", str(n, "id"), titleOf(header), std::move(parts),
+                        {{"price", price}, {"button", button}});
+    }
+    if (t == "VisualCardItem") {
+        const Value* body = prop(n, "body");
+        return cardItem(stmt, "visual", str(n, "id"), titleOf(body), {copyOrNull(body)},
+                        {{"tag", copyOrNull(prop(n, "tag"))}, {"src", s(str(n, "bgImageSrc"))}, {"alt", s(str(n, "bgImageAlt"))}});
+    }
+    if (t == "SnippetCardBlock" || t == "ContextCardBlock" || t == "CompositeCardBlock" || t == "VisualCardBlock") {
+        return cardBlock(n, stmt, 2);
+    }
+    if (t == "OverviewCardBlock") return cardBlock(n, stmt, 3);
 
     // ---- Media ----
     if (t == "Image") {
@@ -556,6 +732,28 @@ Value transform(const Value& n) {
     if (t == "PieChart") return pie(n, stmt, "");
     if (t == "RadialChart") return pie(n, stmt, "radial");
     if (t == "SingleStackedBarChart") return pie(n, stmt, "bar");
+    if (t == "Point") { // data for ScatterSeries: a plain {x, y, z} object
+        Object o{{"x", Value::makeNumber(prop(n, "x") ? prop(n, "x")->toNumber() : 0.0)},
+                 {"y", Value::makeNumber(prop(n, "y") ? prop(n, "y")->toNumber() : 0.0)}};
+        if (const Value* z = prop(n, "z")) o.emplace_back("z", Value::makeNumber(z->toNumber()));
+        return Value::makeObject(std::move(o));
+    }
+    if (t == "ScatterSeries") return scatterSeries(stmt, str(n, "name"), prop(n, "points"));
+    if (t == "ScatterChart") {
+        Array sets;
+        if (const Value* ds = prop(n, "datasets"); isArr(ds)) {
+            for (const auto& d : *ds->arrVal) {
+                if (isComp(d, "ScatterSeries")) sets.push_back(d);
+                else if (d.isObject()) { // plain {name, points} objects
+                    const Value* nm = d.getField("name");
+                    sets.push_back(scatterSeries(stmt + "#d" + std::to_string(sets.size()),
+                                                 nm ? nm->toDisplayString() : "", d.getField("points")));
+                }
+            }
+        }
+        return make("ScatterChart", stmt, {{"datasets", Value::makeArray(std::move(sets))},
+                                           {"xLabel", s(str(n, "xLabel"))}, {"yLabel", s(str(n, "yLabel"))}});
+    }
     if (t == "Chart") { // framework examples: Chart(type, labels, series[{name, values}], title)
         std::string type = str(n, "type");
         const Value* labels = prop(n, "labels");
@@ -678,14 +876,44 @@ Value transform(const Value& n) {
                                          {"value", copyOrNull(prop(n, "value"))}});
     }
 
+    if (t == "ChipItem" || t == "OptionCard") {
+        const Value* top = prop(n, "topContent");
+        return make("ChoiceItem", stmt, {{"value", s(str(n, "value"))},
+                                         {"label", s(str(n, t == "ChipItem" ? "label" : "title"))},
+                                         {"subtitle", s(str(n, "subtitle"))},
+                                         {"icon", s(iconName(t == "ChipItem" ? prop(n, "icon") : top))},
+                                         {"src", s(top && isComp(*top, "Image") ? top->getPropString("src") : "")},
+                                         {"disabled", copyOrNull(prop(n, "disabled"))}});
+    }
+    if (t == "Chips" || t == "OptionCards") {
+        bool chips = (t == "Chips");
+        std::string type = str(n, "type");
+        return make("ChoiceGroup", stmt, {{"name", s(str(n, "name"))},
+                                          {"style", s(chips ? "chips" : "cards")},
+                                          {"multiple", flag(chips ? type != "single" : type == "multiple")},
+                                          {"items", copyOrNull(prop(n, "items"))},
+                                          {"rules", copyOrNull(prop(n, "rules"))},
+                                          {"defaultValue", copyOrNull(prop(n, "defaultValue"))}});
+    }
+    if (t == "EditableTable") {
+        std::string name = str(n, "name");
+        return make("EditableTable", stmt, {{"name", s(name.empty() ? "table" : name)},
+                                            {"columns", copyOrNull(prop(n, "columns"))},
+                                            {"data", copyOrNull(prop(n, "data"))}});
+    }
+
     // ---- Buttons ----
-    if (t == "Button") {
+    if (t == "Button" || t == "IconButton") {
+        bool iconOnly = (t == "IconButton");
         std::string v = str(n, "variant");
-        if (v == "tertiary" || v == "outline") v = "secondary";
+        if (v == "tertiary" || v == "outline" || (iconOnly && v.empty())) v = "secondary";
         if (str(n, "type") == "destructive") v = "danger";
-        return make("Button", stmt, {{"label", s(str(n, "label"))},
+        return make("Button", stmt, {{"label", s(str(n, iconOnly ? "name" : "label"))},
                                      {"action", copyOrNull(prop(n, "action"))},
-                                     {"variant", s(v)}});
+                                     {"variant", s(v)},
+                                     {"icon", s(iconOnly ? iconName(prop(n, "icon")) : "")},
+                                     {"size", s(iconOnly ? str(n, "size") : "")},
+                                     {"shape", s(iconOnly ? str(n, "shape") : "")}});
     }
 
     return n;

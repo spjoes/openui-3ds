@@ -41,6 +41,7 @@ void Renderer::resetView() {
     bottomScrollY_ = 0.0f;
     focusedIndex_ = 0;
     localTabState_.clear();
+    tableEdits_.clear();
     datePicker_ = DatePickerOverlay{};
     dismissedModals_.clear();
     activeModalId_.clear();
@@ -97,6 +98,16 @@ bool Renderer::hasContentForScreen(const openui::Value& node, const openui::Sess
         const openui::Value* slides = node.getProp("slides");
         if (!slides || !slides->isArray() || !slides->arrVal || slides->arrVal->empty()) return false;
         return hasContentForScreen((*slides->arrVal)[resolveCarouselIndex(node)], session, true, false);
+    }
+    if (t == "EditableTable") return true; // the table on top, its cell editor on the touchscreen
+    if (t == "CardItem") return isTopScreen || cardItemHasControls(node);
+    if (t == "CardGrid") {
+        const openui::Value* items = node.getProp("items");
+        if (!items || !items->isArray() || !items->arrVal) return false;
+        for (const auto& it : *items->arrVal) {
+            if (isTopScreen || cardItemHasControls(it)) return true;
+        }
+        return false;
     }
     if (isInteractiveLeafType(t)) return !isTopScreen;
     if (isDisplayLeafType(t)) return isTopScreen;
