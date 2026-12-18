@@ -34,7 +34,7 @@ More samples are in [`examples/`](examples/). The simulator loads them as extra 
 
 ## Running on a 3DS or Emulator
 
-Download `openui3ds.3dsx` from the latest [GitHub Actions run](https://github.com/spjoes/openui-3ds/actions) (artifact `openui3ds-homebrew`), then copy it to `/3ds/openui3ds/openui3ds.3dsx` on your SD card or open it in Azahar / Citra.
+Download `openui3ds.3dsx` from the [latest release](https://github.com/spjoes/openui-3ds/releases/latest) (or the `openui3ds-homebrew` artifact of any [GitHub Actions run](https://github.com/spjoes/openui-3ds/actions)), then copy it to `/3ds/openui3ds/openui3ds.3dsx` on your SD card or open it in Azahar / Citra.
 
 To build `.3dsx` locally, install [devkitPro](https://devkitpro.org/wiki/Getting_Started) (`3ds-dev` and `3ds-curl`) and run:
 
