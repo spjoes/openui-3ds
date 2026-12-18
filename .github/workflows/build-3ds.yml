@@ -29,7 +29,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install 3ds-curl (libcurl + mbedTLS for direct 3DS HTTPS)
-        run: dkp-pacman -Sy --noconfirm 3ds-curl
+        # pkg.devkitpro.org sometimes answers 403 to CI runners, so skip the download
+        # when the image already has 3ds-curl and retry with backoff when it doesn't.
+        run: |
+          if dkp-pacman -Q 3ds-curl >/dev/null 2>&1; then echo "3ds-curl already installed"; exit 0; fi
+          for i in 1 2 3 4 5; do
+            dkp-pacman -Sy --noconfirm 3ds-curl && exit 0
+            echo "Attempt $i failed, retrying in $((i * 20))s"; sleep $((i * 20))
+          done
+          exit 1
       - name: Build openui3ds.3dsx
         run: make
       - name: Upload 3DS Homebrew Artifact
