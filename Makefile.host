@@ -38,6 +38,9 @@ RENDER_SRCS := \
 	src/openui3ds/normalize.cpp \
 	src/openui3ds/voice.cpp
 
+# Rebuild when any header changes (the sim and tests compile in one step, so no .d files)
+HEADERS := $(wildcard include/*/*.hpp src/*/*.hpp app/*.hpp third_party/*/*.h)
+
 CORE_OBJS := $(patsubst src/openui/%.cpp,$(BUILD)/core_%.o,$(CORE_SRCS))
 
 .PHONY: all test sim lib clean render-check
@@ -47,7 +50,7 @@ all: lib test sim
 $(BUILD):
 	@mkdir -p $(BUILD)
 
-$(BUILD)/core_%.o: src/openui/%.cpp | $(BUILD)
+$(BUILD)/core_%.o: src/openui/%.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 lib: $(BUILD)/libopenui.a
@@ -60,12 +63,12 @@ test: $(BUILD)/test_conformance
 
 TEST_SRCS := src/openui3ds/normalize.cpp src/openui3ds/markdown.cpp tests/test_conformance.cpp
 
-$(BUILD)/test_conformance: $(CORE_OBJS) $(TEST_SRCS) | $(BUILD)
+$(BUILD)/test_conformance: $(CORE_OBJS) $(TEST_SRCS) $(HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) $(TEST_SRCS) -o $@
 
 sim: $(BUILD)/openui3ds_sim
 
-$(BUILD)/openui3ds_sim: $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp | $(BUILD)
+$(BUILD)/openui3ds_sim: $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(SDL2_CFLAGS) $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp $(SDL2_LIBS) -lcurl -o $@
 
 # Render every built-in demo and examples/*.oui headless; fails on errors or undrawable components

@@ -197,8 +197,9 @@ inline std::string stripAndExtractMarkdownLinks(const std::string& input,
 // itself if it fits. Cuts only between UTF-8 characters. Text gets wider as it gets longer, so
 // the cut is found by binary search.
 inline std::string truncateText(Canvas& canvas, const std::string& s, float scale, float maxW) {
-    if (maxW <= 8.0f) return "";
+    // Text that fits is never cut, however narrow the space (one-letter tags).
     if (canvas.measureTextWidth(s, scale) <= maxW) return s;
+    if (maxW <= 8.0f) return "";
     auto isCharStart = [&](size_t i) { return (static_cast<unsigned char>(s[i]) & 0xC0) != 0x80; };
     auto fits = [&](size_t n) { return canvas.measureTextWidth(s.substr(0, n) + "..", scale) <= maxW; };
     // lo: the answer so far (the first character, kept even if it doesn't fit).
