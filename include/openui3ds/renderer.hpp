@@ -18,8 +18,8 @@
 namespace openui3ds {
 
 enum class BottomMode : uint8_t {
-    InteractiveUI,   // Smart-routed Bottom Control Deck (Forms, Sliders, Buttons, Tabs, etc.)
-    StreamInspector  // Live OpenUI Lang stream, $state store, and diagnostics
+    InteractiveUI,   // the interactive components routed to the touchscreen
+    StreamInspector  // the raw stream, $state and diagnostics
 };
 
 enum class DockAction : uint8_t {
@@ -74,11 +74,10 @@ struct RenderMetrics {
     std::vector<std::string> unknownComponents; // types drawn with the fallback box this frame
 };
 
-// Reusable native Nintendo 3DS OpenUI Renderer.
-// Automatically leverages the 3DS's dual screens:
-//   - Top Screen (400x240, Stereoscopic 3D): Visual stage (Charts, Metrics, Tables, Headers, Text)
-//   - Bottom Screen (320x240, Touchscreen): Interactive control deck (Forms, Inputs/swkbd, Sliders, Switches, Buttons, Tabs)
-// Also supports explicit DualScreen(top, bottom) OpenUI components.
+// Draws a Session's tree across both screens:
+//   - top (400x240, stereoscopic 3D): display components (charts, metrics, tables, text)
+//   - bottom (320x240, touch): interactive components (forms, inputs, sliders, buttons, tabs)
+// DualScreen(top, bottom) places content explicitly.
 class Renderer {
 public:
     Renderer() = default;
@@ -108,15 +107,15 @@ public:
         dockCallback_ = std::move(cb);
     }
 
-    // Handle 3DS hardware inputs (D-Pad, Circle Pad, A/B, Touchscreen)
+    // D-Pad, Circle Pad, A/B and touch
     void handleInput(const InputState& input, openui::Session& session, Canvas& canvas);
 
-    // Render a complete dual-screen frame (Top Left, optional Top Right for 3D, Bottom)
-    // Optional tiltX/tiltY from 3DS accelerometer/gyro add subtle holographic depth parallax.
+    // Draws both screens (and the right-eye pass when 3D is on). tiltX/tiltY from the
+    // accelerometer add a small parallax shift.
     void renderFrame(Canvas& canvas, openui::Session& session, float slider3D,
                      float tiltX = 0.0f, float tiltY = 0.0f);
 
-    // Reset scroll & focus (e.g. when switching to a new program)
+    // Resets scroll and focus, e.g. when switching programs
     void resetView();
 
     const RenderMetrics& metrics() const { return metrics_; }
@@ -195,7 +194,7 @@ private:
     // Component-level `visible` prop (Callout visible, Modal open) resolved against $state.
     bool isHidden(const openui::Value& node, const openui::Session& session) const;
 
-    // Smart dual-screen routing predicates
+    // Whether a node draws anything on the given screen
     bool hasContentForScreen(const openui::Value& node, const openui::Session& session,
                              bool isTopScreen, bool insideExplicitBranch = false) const;
 
@@ -210,7 +209,7 @@ private:
     void pickDate(const std::string& date, openui::Session& session);
     void dismissOverlay(openui::Session& session);
 
-    // Layout & rendering pass for an OpenUI Value node. Returns consumed height.
+    // Returns the height used.
     float renderNode(Canvas& canvas, openui::Session& session, const openui::Value& node,
                      float x, float y, float maxW, float baseDepth,
                      const std::string& enclosingForm, bool collectHits,

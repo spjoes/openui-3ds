@@ -14,8 +14,8 @@ namespace openui3ds {
 // TLS settings shared by every HTTPS request (on 3DS: SD-card CA bundle if present).
 void applyTlsOptions(CURL* easy);
 
-// Smooth token-by-token local streamer for demonstrating progressive OpenUI Lang
-// rendering offline on 3DS hardware, emulators, and desktop simulator.
+// Feeds a program into a Session a few characters at a time, to show progressive rendering
+// without a network.
 class SimulatedStreamer {
 public:
     void start(const std::string& fullProgram, size_t charsPerTick = 12, uint64_t intervalMs = 24);
@@ -23,7 +23,7 @@ public:
     bool active() const { return active_; }
     float progress() const;
 
-    // Call once per frame; feeds next chunk into session and calls finishStream() when done.
+    // Call once per frame. Calls session.finishStream() after the last chunk.
     bool tick(uint64_t nowMs, openui::Session& session);
 
 private:
@@ -35,9 +35,8 @@ private:
     bool active_ = false;
 };
 
-// Direct non-blocking HTTPS/HTTP SSE streaming client powered by libcurl multi-handle.
-// On Nintendo 3DS: uses libctru socInit + 3ds-curl + 3ds-mbedtls to call OpenAI, Gemini,
-// OpenRouter, or any OpenAI-compatible HTTPS API directly over 3DS Wi-Fi — no LAN bridge needed.
+// Non-blocking HTTP(S) SSE client on a curl multi handle. On 3DS it uses socInit, 3ds-curl
+// and 3ds-mbedtls to reach OpenAI-compatible APIs directly over Wi-Fi.
 class HttpStreamClient {
 public:
     HttpStreamClient() = default;
@@ -46,7 +45,7 @@ public:
     static bool initNetwork();
     static void shutdownNetwork();
 
-    // Start a non-blocking HTTPS/HTTP POST request (OpenAI-compatible SSE or raw OpenUI stream)
+    // Starts a POST. The response can be OpenAI-compatible SSE or raw OpenUI Lang.
     bool startPost(const std::string& url, const std::string& jsonBody,
                    const std::string& apiKey = "");
     void cancel();
@@ -55,7 +54,7 @@ public:
     const std::string& lastError() const { return lastError_; }
     const std::string& statusText() const { return statusText_; }
 
-    // Non-blocking per-frame poll (curl_multi_perform); pushes streamed tokens into session.
+    // Call once per frame. Pushes received text into session.
     void poll(openui::Session& session);
 
 private:

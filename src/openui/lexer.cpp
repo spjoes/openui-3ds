@@ -28,7 +28,7 @@ std::string trimStr(const std::string& s) {
     return s.substr(a, b - a);
 }
 
-// Check if a trimmed line looks like a statement start: `ident = ...` or `$ident = ...`
+// Whether a trimmed line starts like a statement: `ident = ...` or `$ident = ...`
 bool looksLikeStatementLine(const std::string& line) {
     size_t i = 0;
     while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) i++;
@@ -52,7 +52,7 @@ bool isCommentLine(const std::string& line) {
     return false;
 }
 
-// Step 0: Strip ]]>openui: protocol lines (spec/overview.md section 4)
+// Strips ]]>openui: protocol lines (spec/overview.md section 4)
 std::string stripProtocolMarkers(const std::string& raw) {
     if (raw.find("]]>openui:") == std::string::npos) return raw;
     std::string out;
@@ -103,7 +103,7 @@ void updateDoubleQuoteState(const std::string& line, bool& inDoubleQuote) {
     }
 }
 
-// Step 1: Fence extraction (spec/language.md section 1.2)
+// Fence extraction (spec/language.md section 1.2)
 std::string extractFences(const std::string& src) {
     if (src.find("```") == std::string::npos) return src;
 
@@ -217,7 +217,6 @@ std::string extractFences(const std::string& src) {
         return joined;
     }
 
-    // Check if outside lines contain a statement
     bool outsideHasStmt = false;
     for (const auto& l : outsideLines) {
         if (looksLikeStatementLine(l)) {
@@ -237,7 +236,7 @@ std::string extractFences(const std::string& src) {
     return src;
 }
 
-// Step 2: Strip // and # comments outside strings (spec/language.md section 1.2)
+// Strips // and # comments outside strings (spec/language.md section 1.2)
 std::string stripComments(const std::string& src) {
     std::string out;
     out.reserve(src.size());
@@ -266,7 +265,6 @@ std::string stripComments(const std::string& src) {
             continue;
         }
         if (c == '#' || (c == '/' && i + 1 < src.size() && src[i + 1] == '/')) {
-            // Skip until newline
             while (i < src.size() && src[i] != '\n') i++;
             if (i < src.size() && src[i] == '\n') out.push_back('\n');
             continue;
@@ -347,7 +345,7 @@ static bool isValuePrevToken(TokenType t) {
         case TokenType::RBrack:
             return true;
         default:
-            return false; // Note: RBrace is explicitly NOT a value token per spec 1.3
+            return false; // RBrace is not a value token (spec 1.3)
     }
 }
 
@@ -359,7 +357,6 @@ std::vector<Token> tokenize(const std::string& input) {
     while (i < n) {
         char c = input[i];
 
-        // Spaces and tabs
         if (c == ' ' || c == '\t') {
             i++;
             continue;

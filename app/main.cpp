@@ -130,19 +130,18 @@ int main(int argc, char** argv) {
     SimulatedStreamer streamer;
     LLMHost llmHost;
 
-    // Teach the LLM about the on-device OpenUI 1.0 Query tool "3ds_hardware"
+    // Describe the on-device "3ds_hardware" Query tool to the model
     llmHost.setExtraSystemInstructions(
         "On-device Query tools available:\n"
         "- Query(\"3ds_hardware\", {}, {platform:\"3DS\", batteryPercent:0, charging:false, wifiLevel:0, slider3D:0, accelX:0, accelY:0, uptimeSeconds:0}, 1)\n"
         "  Returns live Nintendo 3DS battery, Wi-Fi bars, 3D depth slider, accelerometer tilt, and uptime (refreshes every 1s when 4th arg is 1)."
     );
 
-    // If already signed in with ChatGPT (or API key set), pull available account models on startup
     if (llmHost.isSignedInWithChatGPT() || !llmHost.apiKey().empty()) {
         llmHost.fetchAvailableModels();
     }
 
-    // Register real 3DS hardware OpenUI Query tool + demo tools
+    // The 3ds_hardware tool, plus the tools the demos call
     hardware.registerOpenUITools(session);
 
     int ticketCounter = 0;
@@ -211,9 +210,8 @@ int main(int argc, char** argv) {
     std::string activePrompt;
     std::string lastToast;
 
-    // Spec-compliant OpenUI 1.0 HostEvent callback:
-    // @ToAssistant / Form submit automatically sends a multi-turn follow-up when in live AI mode
-    // (or starts a live AI turn if the user taps an "Ask AI..." button from a demo!)
+    // continue_conversation (@ToAssistant, Form submit) sends a follow-up turn in live AI mode.
+    // Outside it, only the hardware demo's "Ask AI to Analyze" button starts one.
     session.setEventCallback([&](const HostEvent& ev) {
         if (ev.type == "continue_conversation") {
             if (liveAiMode || ev.humanFriendlyMessage.find("Analyze my 3DS") != std::string::npos) {
@@ -281,7 +279,6 @@ int main(int argc, char** argv) {
     SetupWizard setup(canvas, renderer.theme(), llmHost);
     VoiceOverlay voice(canvas, renderer.theme(), llmHost);
 
-    // Wire persistent bottom touch dock buttons
     renderer.setDockCallback([&](DockAction act) {
         if (act == DockAction::PrevDemo) {
             loadDemo((demoIdx + demos.size() - 1) % demos.size(), true);
@@ -338,7 +335,6 @@ int main(int argc, char** argv) {
         };
     };
 
-    // Helper: render the Dual-Screen "Sign in with ChatGPT" QR Code & Auth screen
     auto renderSignInOverlay = [&]() {
         const Theme& th = renderer.theme();
         const QrMatrix& qr = llmHost.oauth().qrCode();
@@ -348,7 +344,6 @@ int main(int argc, char** argv) {
         canvas.setParallaxScale(0.0f);
         canvas.setTiltOffset(0.0f, 0.0f);
 
-        // Top Screen: Scannable QR Code + Instructions
         canvas.beginScreen(ScreenTarget::TopLeft, th.bgTop);
         canvas.drawRect(0, 0, TOP_SCREEN_W, 20, th.surface);
         canvas.drawText(10, 5, 0.44f, th.textPrimary, "Sign in with ChatGPT (OAuth 2.0 + PKCE)");
@@ -387,7 +382,6 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Bottom Screen: Touch Controls for OAuth & Model Selector
         canvas.beginScreen(ScreenTarget::Bottom, th.bgBottom);
         canvas.drawRect(0, 0, BOTTOM_SCREEN_W, 20, th.surface);
         canvas.drawText(10, 5, 0.42f, th.info, signedIn ? "CHATGPT MODEL & ACCOUNT" : "CHATGPT OAUTH CONTROLS");
@@ -397,14 +391,12 @@ int main(int argc, char** argv) {
         canvas.endFrame();
     };
 
-    // Helper: render the Dual-Screen @OpenUrl QR Code + Browser Handoff overlay
     auto renderUrlOverlay = [&]() {
         const Theme& th = renderer.theme();
         canvas.beginFrame();
         canvas.setParallaxScale(0.0f);
         canvas.setTiltOffset(0.0f, 0.0f);
 
-        // Top Screen: Scannable QR Code + URL Preview
         canvas.beginScreen(ScreenTarget::TopLeft, th.bgTop);
         canvas.drawRect(0, 0, TOP_SCREEN_W, 20, th.surface);
         canvas.drawText(10, 5, 0.44f, th.textPrimary, "Open Link (@OpenUrl)");
@@ -417,14 +409,13 @@ int main(int argc, char** argv) {
         canvas.drawText(rx, 72, 0.36f, th.textSecondary, "the QR code to open this");
         canvas.drawText(rx, 86, 0.36f, th.textSecondary, "link in a modern browser.");
         canvas.drawText(rx, 112, 0.36f, th.textMuted, "URL:");
-        // Wrap URL across lines in the right column
+        // 28 characters per line fits the right column
         float uy = 126.0f;
         for (size_t i = 0; i < activeUrl.size() && uy < 224.0f; i += 28) {
             canvas.drawText(rx, uy, 0.34f, th.textPrimary, activeUrl.substr(i, 28));
             uy += 12.0f;
         }
 
-        // Bottom Screen: Browser Launch + Back
         canvas.beginScreen(ScreenTarget::Bottom, th.bgBottom);
         canvas.drawRect(0, 0, BOTTOM_SCREEN_W, 20, th.surface);
         canvas.drawText(10, 5, 0.42f, th.info, "LINK HANDOFF");
@@ -537,7 +528,7 @@ int main(int argc, char** argv) {
         uint64_t nowMs = canvas.nowMs();
         hardware.update(nowMs, input.slider3D);
 
-        // Handle @OpenUrl Dual-Screen QR + Browser Handoff Overlay
+        // @OpenUrl overlay
         if (urlOverlay) {
             if (input.keysDown & InputState::BTN_B) {
                 urlOverlay = false;
@@ -547,7 +538,7 @@ int main(int argc, char** argv) {
 #if defined(__APPLE__) && !defined(__3DS__)
                 lastToast = openui3ds::openInBrowser(activeUrl) ? "Opened in browser" : "Can't open that link";
 #elif defined(__3DS__)
-                // Launch Nintendo 3DS Internet Browser applet (NS_APPID_WEB)
+                // The Internet Browser applet takes the URL as its parameter buffer
                 u8 buf[0x400];
                 std::memset(buf, 0, sizeof(buf));
                 std::strncpy(reinterpret_cast<char*>(buf), activeUrl.c_str(), sizeof(buf) - 1);
@@ -561,7 +552,7 @@ int main(int argc, char** argv) {
             continue;
         }
 
-        // Handle Sign in with ChatGPT Dual-Screen Overlay
+        // Sign-in overlay
         if (loginOverlay) {
             llmHost.poll(session);
             if (llmHost.oauth().state() == OAuthState::Completed) {
@@ -637,20 +628,20 @@ int main(int argc, char** argv) {
 
         renderer.setSignedInBadge(llmHost.isSignedInWithChatGPT());
 
-        // L / R: Switch between showcase demos (with progressive streaming!)
+        // L / R: previous / next demo, streamed
         if (input.keysDown & InputState::BTN_R) {
             loadDemo((demoIdx + 1) % demos.size(), true);
         } else if (input.keysDown & InputState::BTN_L) {
             loadDemo((demoIdx + demos.size() - 1) % demos.size(), true);
         }
 
-        // X: Replay progressive streaming animation
+        // X: re-stream the demo, or a new prompt in live AI mode
         if (input.keysDown & InputState::BTN_X) {
             if (liveAiMode) openAskAIPrompt();
             else loadDemo(demoIdx, true);
         }
 
-        // SELECT: Apply incremental OpenUI patch on Demo 0, or configure saved LLM endpoint
+        // SELECT: apply the demo's edit patch once, otherwise open setup at the AI step
         if (input.keysDown & InputState::BTN_SELECT) {
             if (!liveAiMode && !demos[demoIdx].patchSource.empty() && !patchApplied) {
                 streamer.stop();
@@ -662,12 +653,11 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Y: Toggle Bottom Screen between Control Deck and Live Stream/$state Inspector
+        // Y: switch the bottom screen between the controls and the stream inspector
         if (input.keysDown & InputState::BTN_Y) {
             renderer.cycleBottomMode();
         }
 
-        // Advance active streams & timed OpenUI 1.0 Query refreshes
         bool wasLlmStreaming = llmHost.isStreaming();
         streamer.tick(nowMs, session);
         llmHost.poll(session);
@@ -680,15 +670,12 @@ int main(int argc, char** argv) {
         }
         session.tick(nowMs);
 
-        // Process 3DS touch & physical button input for OpenUI widgets
         renderer.handleInput(input, session, canvas);
 
-        // Update live loading status (Connecting -> Thinking -> Searching the web -> Streaming OpenUI)
         bool isLoading = llmHost.isStreaming() || streamer.active();
         std::string loadMsg = llmHost.isStreaming() ? llmHost.activityStatus() : "Streaming OpenUI...";
         renderer.setLoadingState(isLoading, loadMsg, liveAiMode ? activePrompt : demos[demoIdx].name);
 
-        // Update Top Screen status bar
         std::string leftStatus = liveAiMode ? "Live AI" : demos[demoIdx].name;
         if (llmHost.isStreaming() && !llmHost.activityStatus().empty()) {
             leftStatus += " - " + llmHost.activityStatus();
@@ -705,7 +692,6 @@ int main(int argc, char** argv) {
         }
         renderer.setStatusBanner(leftStatus, rightBuf);
 
-        // Render Top (Stereoscopic 3D + Gyro Parallax) + Bottom (Touch Control Deck)
         renderer.renderFrame(canvas, session, input.slider3D,
                              hardware.smoothedTiltX(), hardware.smoothedTiltY());
     }

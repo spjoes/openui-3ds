@@ -25,19 +25,18 @@ struct Color {
 };
 
 struct Theme {
-    // Deep slate + Nintendo cobalt/coral accent palette optimized for 3DS LCDs
     Color bgTop        = {14, 18, 28, 255};
     Color bgBottom     = {18, 22, 34, 255};
     Color surface      = {26, 33, 49, 255};
     Color surfaceAlt   = {34, 43, 64, 255};
     Color border       = {54, 68, 96, 255};
-    Color focusRing    = {56, 189, 248, 255}; // Bright sky cyan focus highlight
+    Color focusRing    = {56, 189, 248, 255};
 
     Color textPrimary  = {241, 245, 249, 255};
     Color textSecondary= {160, 174, 196, 255};
     Color textMuted    = {108, 122, 146, 255};
 
-    Color primary      = {59, 130, 246, 255}; // Vibrant cobalt blue
+    Color primary      = {59, 130, 246, 255};
     Color primaryHover = {96, 165, 250, 255};
     Color secondary    = {51, 65, 85, 255};
     Color danger       = {239, 68, 68, 255};
@@ -46,7 +45,7 @@ struct Theme {
     Color info         = {56, 189, 248, 255};
     Color purple       = {168, 85, 247, 255};
 
-    // Chart palette (high contrast for 400x240 stereoscopic 3D)
+    // Chart series colors, in order
     Color chartColors[6] = {
         {56, 189, 248, 255}, // Cyan
         {168, 85, 247, 255}, // Purple
@@ -56,7 +55,7 @@ struct Theme {
         {99, 102, 241, 255}  // Indigo
     };
 
-    // Stereoscopic 3D depth levels (multiplied by 3DS slider 0.0..1.0)
+    // Stereoscopic depth per layer, multiplied by the 3D slider (0..1)
     float depthCard     =  0.5f;
     float depthElevated =  2.0f;
     float depthChart    =  3.5f;
@@ -71,7 +70,7 @@ struct Theme {
     }
 };
 
-// Nintendo 3DS native screen dimensions
+// Screen sizes in pixels
 constexpr int TOP_SCREEN_W    = 400;
 constexpr int TOP_SCREEN_H    = 240;
 constexpr int BOTTOM_SCREEN_W = 320;

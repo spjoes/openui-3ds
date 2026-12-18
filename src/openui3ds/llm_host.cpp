@@ -173,7 +173,7 @@ bool LLMHost::fetchAvailableModels() {
 
     std::vector<ModelInfo> parsed;
 
-    // Format 1: Sign in with ChatGPT Plan Usage (`models: [{slug, display_name, visibility}]`)
+    // ChatGPT account format: `models: [{slug, display_name, visibility}]`
     if (const auto* models = doc.getField("models"); models && models->isArray() && models->arrVal) {
         for (const auto& m : *models->arrVal) {
             const auto* slug = m.getField("slug");
@@ -197,7 +197,7 @@ bool LLMHost::fetchAvailableModels() {
         }
     }
 
-    // Format 2: Standard OpenAI API (`data: [{id}]`)
+    // OpenAI API format: `data: [{id}]`
     if (parsed.empty()) {
         if (const auto* data = doc.getField("data"); data && data->isArray() && data->arrVal) {
             for (const auto& m : *data->arrVal) {
@@ -220,7 +220,7 @@ bool LLMHost::fetchAvailableModels() {
 
     availableModels_ = std::move(parsed);
 
-    // Auto-select first supported model if current model_ is not in the returned list
+    // If model_ isn't in the list, switch to the first supported one
     bool curSupported = false;
     for (const auto& m : availableModels_) {
         if (m.id == model_) { curSupported = true; break; }
@@ -282,7 +282,7 @@ void LLMHost::signOut() {
 }
 
 std::string LLMHost::resolveBearerToken() {
-    // Prefer ChatGPT OAuth access token (auto-refreshing if within 60s of expiry)
+    // Prefer the ChatGPT access token, refreshed when it expires within 60 s
     if (!oauthTokens_.accessToken.empty()) {
         uint64_t now = static_cast<uint64_t>(std::time(nullptr));
         if (oauthTokens_.expiresAtEpoch > 0 && now + 60 >= oauthTokens_.expiresAtEpoch &&
@@ -318,8 +318,8 @@ bool LLMHost::sendUserPrompt(const std::string& prompt, openui::Session& session
 bool LLMHost::sendActionFollowUp(const openui::HostEvent& ev, openui::Session& session) {
     if (ev.type != "continue_conversation") return false;
 
-    // Format follow-up turn per OpenUI 1.0 spec (overview.md 1.3 & language.md 6.3):
-    // includes humanFriendlyMessage, optional context, and formState snapshot.
+    // Follow-up turn (overview.md section 1.3, language.md section 6.3): humanFriendlyMessage,
+    // then context if any, then the form state.
     std::ostringstream msg;
     msg << ev.humanFriendlyMessage;
     if (const auto* ctx = ev.params.getField("context"); ctx && !ctx->isNull()) {
@@ -346,7 +346,7 @@ std::string LLMHost::buildRequestJson(const openui::LibrarySpec& lib) const {
 
     std::ostringstream os;
     if (useResponsesApi) {
-        // OpenAI Responses API (/v1/responses) required for Sign in with ChatGPT plan usage:
+        // Sign in with ChatGPT only works with the Responses API (/v1/responses):
         // store=false, stream=true, instructions=..., input=[{role, content:[{type, text}]}]
         os << "{\"model\":" << openui::escapeJsonString(model_)
            << ",\"instructions\":" << openui::escapeJsonString(sysPrompt)
@@ -397,7 +397,6 @@ bool LLMHost::dispatchTurn(openui::Session& session) {
 }
 
 void LLMHost::poll(openui::Session& session) {
-    // Poll active Sign in with ChatGPT OAuth callback listener
     if (oauth_.state() == OAuthState::WaitingForCallback) {
         oauth_.poll();
         if (oauth_.state() == OAuthState::Completed) {

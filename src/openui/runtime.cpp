@@ -78,7 +78,6 @@ size_t lengthLimit(const Value& param) {
 ValidationResult validateValue(const Value& value, const Value& rules) {
     if (!rules.isObject() || !rules.objVal) return {true, "", ""};
 
-    // Check required first
     if (const Value* req = rules.getField("required")) {
         if (req->toBoolean() && isEmptyForValidation(value)) {
             return {false, "required", "This field is required"};
@@ -144,10 +143,6 @@ ValidationResult validateValue(const Value& value, const Value& rules) {
 
     return {true, "", ""};
 }
-
-// ---------------------------------------------------------------------------
-// Session
-// ---------------------------------------------------------------------------
 
 Session::Session(LibrarySpec lib) : lib_(std::move(lib)), streamer_(lib_) {}
 
@@ -451,7 +446,7 @@ Value Session::buildFormStateSnapshot(const std::string& formName) const {
 }
 
 bool Session::dispatchAction(const ActionList& actions, const std::string& formName) {
-    // Validate enclosing form if submitting a conversation/mutation action
+    // Inside a form, an invalid form blocks every action
     if (!formName.empty()) {
         lastFieldErrors_.clear();
         if (!validateForm(formName, &lastFieldErrors_)) {
@@ -471,7 +466,6 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
         } else if (a.name == "Run") {
             if (!a.args.empty() && a.args[0].isString()) {
                 const std::string& refId = a.args[0].strVal;
-                // Check if mutation
                 bool handled = false;
                 for (const auto& m : program_.mutations) {
                     if (m.id == refId) {

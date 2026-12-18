@@ -47,7 +47,7 @@ void HardwareMonitor::update(uint64_t nowMs, float slider3D) {
 #ifdef __3DS__
     u8 battLevel = 0;
     if (R_SUCCEEDED(PTMU_GetBatteryLevel(&battLevel))) {
-        // PTMU returns 0..5; map cleanly to percentage
+        // PTMU reports a battery level of 0..5
         static const int kBattMap[6] = {5, 15, 35, 60, 85, 100};
         snap_.batteryPercent = kBattMap[std::min<u8>(battLevel, 5)];
     }
@@ -72,11 +72,11 @@ void HardwareMonitor::update(uint64_t nowMs, float slider3D) {
     snap_.gyroX = static_cast<float>(gyro.x) / 14.375f;
     snap_.gyroY = static_cast<float>(gyro.y) / 14.375f;
 
-    // Smooth low-pass filter on tilt for comfortable holographic parallax
+    // Low-pass filter so the tilt parallax doesn't jitter
     tiltX_ = tiltX_ * 0.85f + snap_.accelX * 0.15f;
     tiltY_ = tiltY_ * 0.85f + snap_.accelY * 0.15f;
 #else
-    // Desktop simulator: gentle live telemetry so hardware Query demos work out of the box
+    // Desktop: slowly changing fake readings, so the hardware demo has something to show
     float t = static_cast<float>(nowMs % 60000) / 1000.0f;
     snap_.batteryPercent = 85;
     snap_.charging = true;

@@ -52,7 +52,7 @@ private:
     }
 
     ExprPtr parseTernary() {
-        // Check for inline binding assignment: $var = expr
+        // Inline binding: $var = expr
         if (peek().type == TokenType::StateVar && peek(1).type == TokenType::Equals) {
             std::string name = advance().strVal;
             advance(); // '='
@@ -294,11 +294,8 @@ Statement buildStatement(const RawStatement& raw, bool fromPending) {
     ExprParser ep(raw.tokens);
     stmt.expr = ep.parseExpression();
 
-    // Classify statement kind per spec/language.md section 2.1:
-    // 1. Query(...) as whole RHS
-    // 2. Mutation(...) as whole RHS
-    // 3. $name on LHS -> State
-    // 4. Else -> Value
+    // Statement kind (spec/language.md section 2.1): Query or Mutation when that call is the
+    // whole right side, State when the left side is $name, otherwise Value.
     if (stmt.expr && stmt.expr->kind == ExprKind::Call && stmt.expr->strVal == "Query") {
         stmt.kind = StatementKind::Query;
     } else if (stmt.expr && stmt.expr->kind == ExprKind::Call && stmt.expr->strVal == "Mutation") {
@@ -322,7 +319,6 @@ Program assembleProgram(const std::vector<std::string>& order,
     prog.statements = stmts;
     prog.incomplete = incomplete;
 
-    // Extract queries & mutations
     for (const auto& id : order) {
         auto it = stmts.find(id);
         if (it == stmts.end()) continue;
@@ -404,7 +400,6 @@ size_t findLastCompletedBoundary(const std::string& prepared) {
         }
         if (pos >= tokens.size() || tokens[pos].type == TokenType::Eof) break;
 
-        // Check if this line starts a statement
         const Token& tok = tokens[pos];
         if (tok.type != TokenType::Ident && tok.type != TokenType::Type && tok.type != TokenType::StateVar) {
             while (pos < tokens.size() && tokens[pos].type != TokenType::Newline && tokens[pos].type != TokenType::Eof) pos++;
@@ -544,7 +539,7 @@ Program StreamingParser::push(const std::string& chunk) {
     std::string prepared = prepareSourceText(rawBuffer_);
     bool hadText = !prepared.empty();
 
-    // Rule 4: Reconciliation — if prepared no longer starts with completedPrefix_, reset cache
+    // Spec section 4, rule 4: if prepared no longer starts with completedPrefix_, drop the cache
     if (!completedPrefix_.empty() &&
         (prepared.size() < completedPrefix_.size() ||
          prepared.compare(0, completedPrefix_.size(), completedPrefix_) != 0)) {
@@ -581,7 +576,7 @@ Program StreamingParser::push(const std::string& chunk) {
         auto pendTokens = tokenize(closed.text);
         auto pendRaws = splitStatements(pendTokens);
         for (const auto& rs : pendRaws) {
-            // Rule 3: A pending statement that needed implicit closing never overwrites a completed one
+            // Spec section 4, rule 3: an auto-closed pending statement never replaces a completed one
             bool existsCompleted = (completedStmts_.find(rs.id) != completedStmts_.end());
             if (closed.wasIncomplete && existsCompleted) {
                 continue;
@@ -602,9 +597,7 @@ Program StreamingParser::finish() {
     return parseProgram(rawBuffer_, lib_, false);
 }
 
-// ---------------------------------------------------------------------------
-// Incremental editing merge (spec/language.md section 7)
-// ---------------------------------------------------------------------------
+// Edit merge (spec/language.md section 7)
 std::string mergeStatements(const std::string& currentSource, const std::string& patchSource) {
     struct SliceStmt {
         std::string id;
@@ -642,7 +635,7 @@ std::string mergeStatements(const std::string& currentSource, const std::string&
     }
 
     for (auto& p : patchStmts) {
-        // Check for deletion: `name = null`
+        // `name = null` deletes the statement
         if (p.parsed.expr && p.parsed.expr->kind == ExprKind::Null) {
             merged.erase(p.id);
             order.erase(std::remove(order.begin(), order.end(), p.id), order.end());

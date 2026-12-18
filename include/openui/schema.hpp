@@ -69,18 +69,17 @@ struct LibrarySpec {
     const FunctionSchema* findFunction(const std::string& name) const;
     const ActionSchema* findAction(const std::string& name) const;
 
-    // Load a LibrarySpec from an OpenUI 1.0 library.json file/string
+    // Parses an OpenUI 1.0 library.json document
     static bool fromJson(const std::string& jsonText, LibrarySpec& out, std::string* errOut = nullptr);
 
-    // Generate an LLM system prompt describing this component library and OpenUI Lang syntax
+    // An LLM system prompt describing OpenUI Lang and this library's components
     std::string generateSystemPrompt() const;
 };
 
-// Built-in standard OpenUI 3DS component library (28 components covering layout, typography,
-// charts with stereoscopic 3D depth, tables, interactive forms, and navigation).
+// The library the 3DS renderer draws: the official openuiLibrary signatures, plus 3DS
+// additions such as DualScreen.
 LibrarySpec createStandard3DSLibrary();
 
-// Built-in reserved name checks
 bool isBuiltinFunction(const std::string& name);
 bool isBuiltinAction(const std::string& name);
 

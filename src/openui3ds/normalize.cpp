@@ -14,10 +14,6 @@ using openui::Value;
 
 namespace {
 
-// ---------------------------------------------------------------------------
-// Small accessors
-// ---------------------------------------------------------------------------
-
 const Value* prop(const Value& n, const char* key) {
     const Value* p = n.getProp(key);
     return (p && !p->isNull()) ? p : nullptr;
@@ -61,10 +57,6 @@ Value make(const std::string& type, const std::string& stmt,
 }
 
 Value s(const std::string& v) { return Value::makeString(v); }
-
-// ---------------------------------------------------------------------------
-// Text helpers
-// ---------------------------------------------------------------------------
 
 // Light markdown cleanup for a bitmap/system font: drop emphasis markers and heading
 // hashes, turn list dashes into bullets. Links are kept so the renderer can extract them.
@@ -293,9 +285,7 @@ Value scatterSeries(const std::string& stmt, const std::string& name, const Valu
     return make("ScatterSeries", stmt, {{"name", s(name)}, {"points", Value::makeArray(std::move(pts))}});
 }
 
-// ---------------------------------------------------------------------------
 // Per-component rewrites. `n` already has normalized children.
-// ---------------------------------------------------------------------------
 
 Value chart(const Value& n, const std::string& stmt, const char* type,
             bool horizontal, bool area) {
@@ -323,7 +313,7 @@ Value pie(const Value& n, const std::string& stmt, const std::string& forcedVari
     bool labelsAreSlices = isArr(labels) && !labels->arrVal->empty() &&
                            (*labels->arrVal)[0].isComponent();
     if (labelsAreSlices) {
-        slices = *labels; // old PieChart(slices, title)
+        slices = *labels; // 3DS-only PieChart(slices, title)
         if (values && values->isString() && title.empty()) title = values->strVal;
     } else if (isArr(labels) && !labels->arrVal->empty() && (*labels->arrVal)[0].isObject()) {
         Array out;
@@ -408,7 +398,7 @@ Value transform(const Value& n) {
             if (ch) kids = *ch;
             std::string v = (var && var->isString()) ? var->strVal : "";
             if (!v.empty() && !knownVariant(v)) {
-                title = v; // older Card(children, title, variant)
+                title = v; // 3DS-only Card(children, title, variant)
                 if (dir && dir->isString() && knownVariant(dir->strVal)) variant = dir->strVal;
             } else if (!v.empty()) {
                 variant = v;
@@ -500,7 +490,7 @@ Value transform(const Value& n) {
             return v.find('\n') != std::string::npos || v.find(' ') != std::string::npos ||
                    v.find('(') != std::string::npos || v.find('=') != std::string::npos;
         };
-        // Older CodeBlock(code, language): swap when the first argument is the code.
+        // 3DS-only CodeBlock(code, language): swap when the first argument is the code.
         if (code.empty() || (looksLikeCode(lang) && !looksLikeCode(code))) std::swap(lang, code);
         return make("CodeBlock", stmt, {{"code", s(code)}, {"language", s(lang)}});
     }
@@ -607,7 +597,7 @@ Value transform(const Value& n) {
     if (t == "Tag") {
         std::string color = tagVariantToColor(str(n, "variant"));
         std::string icon = str(n, "icon");
-        if (color.empty() && isColorName(icon)) color = icon; // older Tag(text, color)
+        if (color.empty() && isColorName(icon)) color = icon; // 3DS-only Tag(text, color)
         if (color.empty()) color = str(n, "color");
         return make("Tag", stmt, {{"text", s(str(n, "text"))}, {"color", s(color.empty() ? "gray" : color)}});
     }
@@ -631,7 +621,7 @@ Value transform(const Value& n) {
         std::string v = str(n, "variant");
         bool numbered = (v == "number") || (prop(n, "numbered") && prop(n, "numbered")->toBoolean());
         std::string title = str(n, "title");
-        if (!v.empty() && !oneOf(v, {"number", "image"}) && title.empty()) title = v; // older ListBlock(items, title)
+        if (!v.empty() && !oneOf(v, {"number", "image"}) && title.empty()) title = v; // 3DS-only ListBlock(items, title)
         return make("ListBlock", stmt, {{"items", copyOrNull(prop(n, "items"))},
                                         {"title", s(title)},
                                         {"numbered", numbered ? Value::makeBool(true) : Value::makeNull()}});
@@ -642,7 +632,7 @@ Value transform(const Value& n) {
         const Value* action = prop(n, "action");
         Value trailing, act;
         if (actionLabel && actionLabel->isAction()) {
-            act = *actionLabel; // older ListItem(title, subtitle, trailing, action)
+            act = *actionLabel; // 3DS-only ListItem(title, subtitle, trailing, action)
             if (image && !image->isObject()) trailing = *image;
         } else {
             if (image && !image->isObject()) trailing = *image;
@@ -833,7 +823,7 @@ Value transform(const Value& n) {
     if (t == "Slider") {
         const Value* variant = prop(n, "variant");
         Value minV, maxV, step, def;
-        if (variant && variant->isNumber()) { // older Slider(name, min, max, step, value)
+        if (variant && variant->isNumber()) { // 3DS-only Slider(name, min, max, step, value)
             minV = *variant;
             maxV = copyOrNull(prop(n, "min"));
             step = copyOrNull(prop(n, "max"));

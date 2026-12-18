@@ -8,12 +8,12 @@ namespace openui3ds {
 struct DemoProgram {
     std::string name;
     std::string source;
-    std::string patchSource; // Optional incremental edit patch demo
+    std::string patchSource; // Optional edit patch (spec/language.md section 7), applied with SELECT
 };
 
 inline std::vector<DemoProgram> getShowcaseDemos() {
     return {
-        // 1. Stereoscopic 3D Analytics Dashboard
+        // Charts at stereoscopic depth, plus an edit patch
         {
             "3D Analytics",
             R"OUI(root = Stack([hdr, kpis, controls, barChart, pieChart])
@@ -30,13 +30,13 @@ barChart = BarChart(months, [Series("Revenue", scaledRev)], "Monthly Revenue (3D
 months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
 pieChart = PieChart([Slice("3DS Native", 52), Slice("Emulator", 31), Slice("Web", 17)], "Platform Share")
 )OUI",
-            // Patch switches Monthly -> Weekly and prunes unused statements
+            // Switches Monthly to Weekly and prunes the now-unused statements
             R"OUI(barChart = BarChart(weeks, [Series("Weekly", [12, 18, 15, 22])], "Weekly Revenue (Patched!)")
 weeks = ["W1", "W2", "W3", "W4"]
 )OUI"
         },
 
-        // 2. Reactive Support Dashboard with Query, Mutation, @Filter, @Sort, @Each
+        // Query, Mutation, @Filter, @Sort, @Each
         {
             "Live Queries",
             R"OUI($status = "open"
@@ -55,7 +55,7 @@ actions = Buttons([Button("Resolve Top", Action([@Run(resolveMut), @Run(tickets)
             ""
         },
 
-        // 3. Interactive Form with 9 Validation Rules + Native 3DS swkbd
+        // Form validation rules and the 3DS swkbd
         {
             "3DS Form + swkbd",
             R"OUI($name = ""
@@ -75,7 +75,7 @@ clearBtn = Button("Clear", @Reset($name, $email, $plan), "secondary")
             ""
         },
 
-        // 4. Tabs, LineChart, Table & CodeBlock Showcase
+        // Tabs, LineChart, Table and CodeBlock
         {
             "Components",
             R"OUI($tab = "charts"
@@ -95,7 +95,7 @@ callout = Callout("success", "100% Native", "No browser, no WebView, no JS engin
             ""
         },
 
-        // 5. Official openuiLibrary signatures, unchanged from the web renderer
+        // Official openuiLibrary signatures, as written for the web renderer
         {
             "Standard Library",
             R"OUI(root = Stack([title, kpis, tabs, prefs])
@@ -122,7 +122,7 @@ btns = Buttons([Button("Save", @ToAssistant("Save my preferences"), "primary"), 
             ""
         },
 
-        // 6. Live On-Device 3DS Hardware Telemetry via OpenUI 1.0 Query(..., refreshSeconds)
+        // The 3ds_hardware tool via Query(..., refreshSeconds)
         {
             "3DS Hardware",
             R"OUI(hw = Query("3ds_hardware", {}, {platform: "Nintendo 3DS", batteryPercent: 0, charging: false, wifiLevel: 0, slider3D: 0, accelX: 0, accelY: 0, uptimeSeconds: 0}, 1)
@@ -136,7 +136,7 @@ actions = Card([Buttons([Button("Refresh Now", @Run(hw), "primary"), Button("Ask
             ""
         },
 
-        // 7. Images, Markdown, Carousel, DatePicker and Modal
+        // Images, Markdown, Carousel, DatePicker and Modal
         {
             "Trip Planner",
             R"OUI(root = Stack([hdr, photos, plan, booking, confirm])

@@ -226,7 +226,6 @@ bool LibrarySpec::fromJson(const std::string& jsonText, LibrarySpec& out, std::s
         }
     }
 
-    // Parse custom functions
     if (const Value* funcs = schema->getField("functions")) {
         if (funcs->isObject() && funcs->objVal) {
             for (const auto& kv : *funcs->objVal) {
@@ -343,7 +342,7 @@ static PropSchema mkProp(std::string name, PropType type, bool req = false,
     return p;
 }
 
-// Shorthands. Props the renderer's normalizer disambiguates (older 3DS argument orders,
+// Shorthands. Props the renderer's normalizer disambiguates (3DS-only argument orders,
 // strings-or-components) are typed Any so the evaluator does not drop them.
 static PropSchema req(std::string n, PropType t = PropType::Any) { return mkProp(std::move(n), t, true); }
 static PropSchema opt(std::string n, PropType t = PropType::Any) { return mkProp(std::move(n), t, false); }

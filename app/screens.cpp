@@ -132,10 +132,6 @@ void drawQr(Canvas& c, const QrMatrix& qr, float x, float y, float box, float mi
     }
 }
 
-// ===========================================================================
-// SetupWizard
-// ===========================================================================
-
 SetupWizard::SetupWizard(Canvas& canvas, const Theme& theme, LLMHost& llm)
     : canvas_(canvas), th_(theme), llm_(llm) {}
 
@@ -291,7 +287,6 @@ void SetupWizard::render() {
     c.setParallaxScale(0.0f);
     c.setTiltOffset(0.0f, 0.0f);
 
-    // ---- Top screen: explanation ----
     c.beginScreen(ScreenTarget::TopLeft, th_.bgTop);
     char stepBuf[32];
     std::snprintf(stepBuf, sizeof(stepBuf), "Step %d of %d", step_ + 1, static_cast<int>(StepCount));
@@ -387,7 +382,6 @@ void SetupWizard::render() {
             break;
     }
 
-    // ---- Bottom screen: actions ----
     c.beginScreen(ScreenTarget::Bottom, th_.bgBottom);
     static const char* titles[] = {"WELCOME", "AI MODEL", "VOICE", "DONE"};
     bottomBar(c, th_, titles[step_]);
@@ -398,10 +392,6 @@ void SetupWizard::render() {
     }
     c.endFrame();
 }
-
-// ===========================================================================
-// VoiceOverlay
-// ===========================================================================
 
 VoiceOverlay::VoiceOverlay(Canvas& canvas, const Theme& theme, LLMHost& llm)
     : canvas_(canvas), th_(theme), llm_(llm) {}

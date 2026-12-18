@@ -300,8 +300,7 @@ std::string escapeJsonString(const std::string& s) {
     return out;
 }
 
-// Plain values serialize the same either way, and toJson always handed components, actions and
-// bindings to toConformanceJson, so the two are one function.
+// toJson and the conformance format are identical, for plain values and components alike.
 std::string Value::toJson() const {
     return toConformanceJson();
 }
@@ -376,9 +375,7 @@ std::string Value::toConformanceJson() const {
     return "null";
 }
 
-// ---------------------------------------------------------------------------
-// Minimal self-contained JSON parser
-// ---------------------------------------------------------------------------
+// JSON parser
 namespace {
 class JsonParser {
 public:

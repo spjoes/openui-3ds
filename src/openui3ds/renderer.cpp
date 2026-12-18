@@ -82,7 +82,7 @@ bool Renderer::hasContentForScreen(const openui::Value& node, const openui::Sess
     if (insideExplicitBranch) return true;
 
     if (!node.isComponent() || !node.compVal) {
-        return isTopScreen; // Raw text goes to Top display
+        return isTopScreen; // plain text goes to the top screen
     }
 
     const std::string& t = node.compVal->type;
@@ -112,7 +112,8 @@ bool Renderer::hasContentForScreen(const openui::Value& node, const openui::Sess
     if (isDisplayLeafType(t)) return isTopScreen;
 
     if (t == "Tabs" || t == "Accordion") {
-        // Tab strip / accordion headers always lives on the Bottom Touchscreen; active tab content routes to Top (and Bottom if interactive)
+        // The tab strip or section headers are always on the touchscreen. The open tab's content
+        // routes like any other content.
         if (!isTopScreen) return true;
         const openui::Array* items = node.getPropArray("items");
         if (!items) return false;
@@ -133,7 +134,7 @@ bool Renderer::hasContentForScreen(const openui::Value& node, const openui::Sess
     if (t == "ListItem" || t == "Row") {
         const openui::Value* act = node.getProp("action");
         bool clickable = (act && act->isAction() && act->actVal && !act->actVal->actions.empty());
-        // Clickable list items go to Bottom Touch Deck; read-only rows go to Top Display
+        // Clickable list items go to the touchscreen, read-only ones to the top screen
         return clickable ? !isTopScreen : isTopScreen;
     }
 
@@ -155,7 +156,7 @@ bool Renderer::hasContentForScreen(const openui::Value& node, const openui::Sess
         return false;
     }
 
-    // Unknown custom components default to Top screen
+    // Unknown components go to the top screen
     return isTopScreen;
 }
 
@@ -230,17 +231,16 @@ void Renderer::renderFrame(Canvas& canvas, openui::Session& session, float slide
     canvas.beginFrame();
     images_.update(canvas); // after beginFrame: the GPU is done with last frame's textures
 
-    // 1. Top Screen — Left Eye (Stereoscopic 3D Display Stage + Gyro Tilt Parallax)
+    // Top screen, left eye. Tilt shifts the top screen only.
     float parallax = slider3D * 1.4f;
     canvas.setTiltOffset(tiltX * 1.8f, tiltY * 1.2f);
     renderTopPass(canvas, session, ScreenTarget::TopLeft, -parallax, slider3D);
 
-    // 2. Top Screen — Right Eye (only rendered when 3D slider > 0)
+    // The right eye is only drawn while the 3D slider is up
     if (slider3D > 0.01f) {
         renderTopPass(canvas, session, ScreenTarget::TopRight, +parallax, slider3D);
     }
 
-    // 3. Bottom Screen — Interactive Touch Control Deck / Stream Inspector (2D, no tilt)
     canvas.setTiltOffset(0.0f, 0.0f);
     renderBottomPass(canvas, session);
 
@@ -346,11 +346,11 @@ void Renderer::renderTopPass(Canvas& canvas, openui::Session& session, ScreenTar
             usedH = 56.0f;
         }
     } else if (loading_ || session.isStreaming()) {
-        // Animated Stereoscopic 3D Loading Card while model connects / thinks / searches the web
+        // Loading card while the model connects, thinks or searches
         float cardX = 24.0f, cardY = HEADER_H + 34.0f, cardW = TOP_SCREEN_W - 48.0f, cardH = 128.0f;
         drawPanel(canvas, cardX, cardY, cardW, cardH, 6.0f, theme_.surface, theme_.primary, theme_.depthElevated);
 
-        // Animated 3-dot wave (60 FPS smooth using canvas.nowMs())
+        // Three dots bouncing in a wave
         uint64_t t = canvas.nowMs();
         float cx = cardX + cardW * 0.5f;
         float dotY = cardY + 34.0f;
@@ -432,7 +432,7 @@ void Renderer::renderBottomPass(Canvas& canvas, openui::Session& session) {
                            "", true, false, false);
     }
 
-    // Automatically surface extracted web_search markdown links as tappable @OpenUrl buttons
+    // Links pulled out of the text (e.g. web_search citations) become @OpenUrl buttons
     if (!extractedLinks_.empty()) {
         float ly = startY + (usedH > 0.5f ? (usedH + 10.0f) : 0.0f);
         float lw = BOTTOM_SCREEN_W - 2.0f * PAD;
@@ -456,7 +456,7 @@ void Renderer::renderBottomPass(Canvas& canvas, openui::Session& session) {
     }
 
     if (!hasNativeBottom && extractedLinks_.empty()) {
-        // Clean Dual-Screen Touchpad Deck (or live loading status while generating)
+        // Nothing to put on the touchscreen: show hints, or the loading status
         float cx = PAD, cy = HEADER_H + 12.0f, cw = BOTTOM_SCREEN_W - 2.0f * PAD;
         float textW = cw - 20.0f;
         std::string hdrText = (loading_ || session.isStreaming())
@@ -599,7 +599,7 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
     if (auto h = renderChartsNode(canvas, session, node, x, y, maxW, baseDepth, enclosingForm, collectHits, isTopScreen, insideExplicitBranch)) return *h;
     if (auto h = renderFormsNode(canvas, session, node, x, y, maxW, baseDepth, enclosingForm, collectHits, isTopScreen, insideExplicitBranch)) return *h;
 
-    // --- Unknown component hook (spec section 10) ---
+    // Unknown component hook (spec section 10)
     if (unknownRenderer_) {
         return unknownRenderer_(canvas, c, x, y, maxW, baseDepth);
     }

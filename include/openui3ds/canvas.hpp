@@ -80,7 +80,7 @@ private:
     std::unordered_map<std::string, float> widths_;
 };
 
-// Abstract 2D + Stereoscopic 3D drawing canvas implemented by Citro2D (3DS) and SDL2 (desktop simulator)
+// Drawing surface, implemented with Citro2D on 3DS and SDL2 on desktop
 class Canvas {
 public:
     virtual ~Canvas() = default;
@@ -94,26 +94,26 @@ public:
     virtual void beginScreen(ScreenTarget target, Color clearColor) = 0;
     virtual void endFrame() = 0;
 
-    // Stereoscopic 3D horizontal parallax shift for current eye pass (0 on bottom screen)
+    // Horizontal shift per unit of depth for the current eye pass (0 on the bottom screen)
     void setParallaxScale(float eyeSignAndSlider) { parallaxScale_ = eyeSignAndSlider; }
 
-    // Subtle gyroscope/accelerometer tilt parallax on Top Screen (shifts depth > 0 layers)
+    // Tilt parallax on the top screen; moves only layers with depth > 0
     void setTiltOffset(float tx, float ty) { tiltX_ = tx; tiltY_ = ty; }
 
-    // Drawing primitives (depth shifts x by parallaxScale_ * depth on Top screen!)
+    // On the top screen, depth shifts x by parallaxScale_ * depth
     virtual void drawRect(float x, float y, float w, float h, Color color, float depth = 0.0f) = 0;
     virtual void drawRectOutline(float x, float y, float w, float h, float thickness, Color color, float depth = 0.0f) = 0;
     virtual void drawLine(float x1, float y1, float x2, float y2, float thickness, Color color, float depth = 0.0f) = 0;
     virtual void drawCircle(float cx, float cy, float radius, Color color, float depth = 0.0f) = 0;
     virtual void drawTriangle(float x0, float y0, float x1, float y1, float x2, float y2, Color color, float depth = 0.0f) = 0;
 
-    // Rounded rect helper built on primitives
+    // Default: drawn from rects and corner circles
     virtual void drawRoundedRect(float x, float y, float w, float h, float radius, Color color, float depth = 0.0f);
 
-    // Pie slice helper built on triangle fan
+    // Drawn as a triangle fan
     void drawPieSlice(float cx, float cy, float radius, float startAngleRad, float endAngleRad, Color color, float depth = 0.0f);
 
-    // Text measurement & rendering (scale: 0.40 = caption, 0.48 = body, 0.62 = heading)
+    // Text scale: 0.40 = caption, 0.48 = body, 0.62 = heading
     virtual float measureTextWidth(const std::string& text, float scale) = 0;
     virtual float measureTextHeight(float scale) = 0;
     virtual void drawText(float x, float y, float scale, Color color, const std::string& text, float depth = 0.0f) = 0;
@@ -124,11 +124,10 @@ public:
     virtual void destroyTexture(uint32_t /*tex*/) {}
     virtual void drawTexture(uint32_t /*tex*/, float /*x*/, float /*y*/, float /*w*/, float /*h*/, float /*depth*/ = 0.0f) {}
 
-    // Clipping region
     virtual void setClip(const Rect& r) = 0;
     virtual void clearClip() = 0;
 
-    // Native text input (3DS swkbd on hardware, console/inline prompt on desktop)
+    // Text input: swkbd on 3DS, a stdin prompt on desktop. Returns false if cancelled.
     virtual bool openKeyboard(const std::string& hint, const std::string& initial, std::string& outText) = 0;
 
     // Monotonic clock in milliseconds

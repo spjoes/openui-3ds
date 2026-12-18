@@ -1,4 +1,5 @@
-// Charts: BarChart, LineChart, PieChart (pie, donut, stacked bar, radial), RadarChart, ScatterChart. Bars, lines and slices sit at stereoscopic depth on the top screen.
+// Charts: BarChart, LineChart, PieChart (pie, donut, stacked bar, radial), RadarChart, ScatterChart.
+// Bars, lines and slices sit at stereoscopic depth on the top screen.
 #include "openui3ds/renderer.hpp"
 #include "renderer_internal.hpp"
 
@@ -149,7 +150,7 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
         return h;
     }
 
-    // --- LineChart (Stereoscopic 3D depth polyline!) ---
+    // --- LineChart ---
     if (t == "LineChart") {
         std::string title = node.getPropString("title");
         const openui::Value* labels = node.getProp("labels");

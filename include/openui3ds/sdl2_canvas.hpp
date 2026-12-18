@@ -9,9 +9,7 @@
 
 namespace openui3ds {
 
-// Desktop Nintendo 3DS Dual-Screen Simulator Canvas using SDL2.
-// Renders exact 400x240 Top Screen + 320x240 Bottom Screen at 2x scale so developers
-// can build, test, and record demos on macOS/Linux without needing physical hardware.
+// Desktop simulator canvas (SDL2). Draws the 400x240 top and 320x240 bottom screens at 2x.
 class SDL2Canvas : public Canvas {
 public:
     explicit SDL2Canvas(int scale = 2);
@@ -46,7 +44,7 @@ public:
     bool openKeyboard(const std::string& hint, const std::string& initial, std::string& outText) override;
     uint64_t nowMs() const override;
 
-    // Optional headless PNG/BMP screenshot export for automated visual verification
+    // Writes the current renderer output (both screens) to a BMP
     bool saveScreenshotBMP(const std::string& path);
     // Save the next composed frame (both screens) to a BMP before it is presented.
     void requestScreenshot(const std::string& path) { pendingShot_ = path; }

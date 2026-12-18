@@ -18,10 +18,6 @@
 
 namespace openui3ds {
 
-// ---------------------------------------------------------------------------
-// MicRecorder
-// ---------------------------------------------------------------------------
-
 #ifdef __3DS__
 namespace {
 constexpr uint32_t kMicBufSize = 0x30000; // ring buffer, must be 0x1000-aligned and sized
@@ -168,10 +164,6 @@ void MicRecorder::release() {
     recording_ = false;
 }
 
-// ---------------------------------------------------------------------------
-// WAV encoding
-// ---------------------------------------------------------------------------
-
 namespace {
 void putU32(std::string& s, uint32_t v) {
     for (int i = 0; i < 4; ++i) s.push_back(static_cast<char>((v >> (8 * i)) & 0xFF));
@@ -220,10 +212,6 @@ std::string encodeWav(std::vector<int16_t> samples, uint32_t sampleRate) {
     for (int16_t v : samples) putU16(wav, static_cast<uint16_t>(v));
     return wav;
 }
-
-// ---------------------------------------------------------------------------
-// Transcriber
-// ---------------------------------------------------------------------------
 
 Transcriber::~Transcriber() {
     cancel();

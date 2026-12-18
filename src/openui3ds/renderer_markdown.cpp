@@ -21,7 +21,7 @@ struct Piece {
     float width = 0.0f;
 };
 
-// The system font has no bold face, so bold text is drawn twice, a fraction of a pixel apart.
+// The system font has no bold face, so bold text is drawn twice, one pixel apart.
 constexpr float BOLD_OFFSET = 1.0f;
 constexpr float CODE_PAD = 3.0f;
 

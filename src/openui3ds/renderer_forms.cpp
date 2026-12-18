@@ -129,7 +129,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, openui::Session& 
         return h;
     }
 
-    // --- Input (opens native 3DS swkbd!) ---
+    // --- Input (tapping it opens swkbd) ---
     if (t == "Input") {
         std::string name = node.getPropString("name");
         std::string placeholder = node.getPropString("placeholder", "Tap to type...");

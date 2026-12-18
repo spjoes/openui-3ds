@@ -195,7 +195,6 @@ public:
                 return evalRef(expr->strVal, valuePos);
 
             case ExprKind::BindingAssign: {
-                // $var = expr -> return BindingRef
                 return Value::makeBinding(expr->strVal);
             }
 
@@ -392,7 +391,7 @@ private:
     }
 
     Value evalRef(const std::string& name, bool valuePos) {
-        // Check @Each local scopes (innermost first)
+        // @Each locals, innermost first
         for (int i = static_cast<int>(localsStack_.size()) - 1; i >= 0; --i) {
             auto it = localsStack_[static_cast<size_t>(i)].find(name);
             if (it != localsStack_[static_cast<size_t>(i)].end()) {
@@ -420,7 +419,7 @@ private:
                 auto qit = ctx_.queryResults->find(name);
                 if (qit != ctx_.queryResults->end()) return qit->second;
             }
-            // Return default value (3rd argument of Query)
+            // No result yet: the Query's default (3rd argument)
             if (st.expr && st.expr->args.size() >= 3) {
                 evalStack_.insert(name);
                 Value defVal = evalExpr(st.expr->args[2], false);
@@ -554,7 +553,6 @@ private:
             return Value::makeNull();
         }
 
-        // Look up component in library
         const ComponentSchema* schema = ctx_.library ? ctx_.library->findComponent(name) : nullptr;
         if (!schema) {
             std::string avail;
@@ -573,7 +571,6 @@ private:
         ci.type = name;
         ci.statementId = currentStmtId_;
 
-        // Excess arguments check
         if (expr->args.size() > schema->props.size()) {
             report("parser", "excess-args",
                    name + " takes at most " + std::to_string(schema->props.size()) + " arguments", name, "",
@@ -997,7 +994,7 @@ std::set<std::string> detectQueryCycles(const Program& prog, std::vector<OpenUIE
     std::unordered_set<std::string> queryIds;
     for (const auto& q : prog.queries) queryIds.insert(q.id);
 
-    // Build direct query dependency map (transitively through plain statements)
+    // Each query's direct query dependencies, followed through plain statements
     std::unordered_map<std::string, std::unordered_set<std::string>> deps;
     for (const auto& q : prog.queries) {
         std::unordered_set<std::string> visited;
@@ -1024,7 +1021,6 @@ std::set<std::string> detectQueryCycles(const Program& prog, std::vector<OpenUIE
         }
     }
 
-    // Standard DFS cycle detection
     std::set<std::string> inCycle;
     std::unordered_map<std::string, int> color; // 0=unvisited, 1=visiting, 2=done
 

@@ -162,7 +162,7 @@ std::string escapeJsonString(const std::string& s);
 // read from pos (4, or 10 for a pair), or 0 if s[pos..pos+3] aren't four hex digits.
 size_t decodeUnicodeEscape(const std::string& s, size_t pos, std::string& out);
 
-// Minimal self-contained JSON parser (used for tool results, LibrarySpec, conformance fixtures, SSE chunks)
+// JSON parser for tool results, library.json, conformance fixtures and SSE chunks
 bool parseJson(const std::string& text, Value& out, std::string* errOut = nullptr);
 
 } // namespace openui

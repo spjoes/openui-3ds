@@ -11,8 +11,8 @@ namespace openui3ds {
 // differ from what the renderer draws, for example `CodeBlock(language, code)`,
 // `PieChart(labels, values)` or `Form(name, buttons, fields)`. This pass maps them onto a
 // smaller internal set (Stack, Card, Text, Callout, BarChart, Select, Switch, ...) so the
-// renderer only has one shape per component. It also accepts the older 3DS-only argument
-// orders by looking at argument types.
+// renderer only has one shape per component. It also accepts the 3DS-only argument orders,
+// told apart by argument types.
 //
 // Pure function: no drawing, no session access. Bindings and actions pass through untouched.
 openui::Value normalizeTree(const openui::Value& node);

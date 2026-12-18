@@ -45,8 +45,7 @@ struct FormFieldEntry {
     Value rules;
 };
 
-// Reactive OpenUI Session runtime: manages streaming, state store, forms, validation,
-// queries, mutations, and action execution.
+// Runtime for one program: streaming, $state, forms, validation, queries, mutations and actions.
 class Session {
 public:
     explicit Session(LibrarySpec lib);
@@ -73,7 +72,7 @@ public:
     void resetState(const std::string& stateName);
     const std::unordered_map<std::string, Value>& stateStore() const { return stateStore_; }
 
-    // Form fields & validation
+    // Form fields and validation
     void setFormField(const std::string& formName, const std::string& fieldName,
                       Value val, const std::string& componentType = "input",
                       const Value& rules = Value::makeNull());
@@ -82,7 +81,7 @@ public:
                       std::unordered_map<std::string, std::string>* outFieldErrors = nullptr) const;
     const std::unordered_map<std::string, std::string>& fieldErrors() const { return lastFieldErrors_; }
 
-    // Tools & Host Events
+    // Tools and host events
     void registerTool(const std::string& name, ToolHandler handler);
     void setEventCallback(HostEventCallback cb) { eventCallback_ = std::move(cb); }
     // The most recent host events, oldest first (at most MAX_EMITTED_EVENTS are kept)
@@ -90,11 +89,10 @@ public:
     const std::vector<HostEvent>& emittedEvents() const { return emittedEvents_; }
     void clearEmittedEvents() { emittedEvents_.clear(); }
 
-    // Execute an ActionList (from a Button click, ListItem tap, etc.)
-    // If inside a Form, validates the form first and blocks submit if invalid.
+    // Runs an ActionList. Inside a Form, it validates the form first and stops if it's invalid.
     bool dispatchAction(const ActionList& actions, const std::string& formName = "");
 
-    // Re-evaluate the UI tree with current state/query/mutation values
+    // Rebuilds the tree from the current state, query and mutation values
     void reevaluate();
 
     // Advance timed Query refreshes (spec/language.md section 6.1, 4th argument refreshSeconds)

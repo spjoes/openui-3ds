@@ -23,13 +23,13 @@ struct QrMatrix {
     }
 };
 
-// Self-contained RFC 7636 PKCE + SHA-256 + Base64URL helpers
+// RFC 7636 PKCE helpers: SHA-256 and Base64URL
 std::string sha256Base64Url(const std::string& input);
 std::string generateRandomUrlSafe(size_t len);
 std::string generateUuidV4();
 std::string urlEncode(const std::string& s);
 
-// Pure-C++ Byte-mode QR Code generator (ECC Level L, Versions 1..15, up to ~520 bytes)
+// Byte-mode QR encoder: ECC level L, versions 1 to 15 (up to ~520 bytes). False if text is too long.
 bool generateQrCode(const std::string& text, QrMatrix& out);
 
 enum class OAuthState : uint8_t {
@@ -39,11 +39,9 @@ enum class OAuthState : uint8_t {
     Failed
 };
 
-// On-device OpenAI "Sign in with ChatGPT" OAuth 2.0 + PKCE (S256) client.
-// Runs a non-blocking one-shot HTTP callback listener on port 1455 (3DS Wi-Fi or localhost),
-// generates a scannable QR code for the 3DS Top Screen, exchanges the authorization code
-// directly at https://auth.openai.com/api/accounts/oauth/token via libcurl + mbedTLS,
-// and supports automatic refresh_token renewal.
+// "Sign in with ChatGPT": OAuth 2.0 with PKCE (S256). Listens for the redirect on port 1455
+// (non-blocking, one request), shows the login URL as a QR code, and exchanges the code at
+// auth.openai.com over libcurl + mbedTLS. Tokens can be refreshed.
 class ChatGPTOAuth {
 public:
     ChatGPTOAuth() = default;
@@ -53,18 +51,18 @@ public:
     static constexpr const char* kTokenEndpoint = "https://auth.openai.com/api/accounts/oauth/token";
     static constexpr int         kCallbackPort  = 1455;
 
-    // Start OAuth 2.0 + PKCE login session, open local callback socket, and build QR code.
+    // Opens the callback socket and builds the login URL and its QR code
     bool startLogin(const std::string& clientId, const std::string& agentHostId);
 
-    // Poll non-blocking callback listener once per frame. Exchanges code automatically when received.
+    // Call once per frame. Exchanges the code as soon as the redirect arrives.
     void poll();
 
-    // Manual fallback: complete login by pasting the authorization code (or full redirect URL)
+    // Fallback: finish with a pasted authorization code or full redirect URL
     bool submitManualCode(const std::string& codeOrUrl);
 
     void cancel();
 
-    // Refresh an expired access_token using refresh_token via https://auth.openai.com/api/accounts/oauth/token
+    // Trades refreshToken for new tokens at auth.openai.com. Blocks until the request finishes.
     static bool refreshTokens(const std::string& clientId, const std::string& refreshToken,
                               OAuthTokens& outTokens, std::string& outError);
 

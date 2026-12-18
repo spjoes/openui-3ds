@@ -25,9 +25,7 @@
 
 namespace openui3ds {
 
-// ---------------------------------------------------------------------------
-// Self-contained SHA-256 (RFC 6234) + Base64URL (RFC 4648) for PKCE S256
-// ---------------------------------------------------------------------------
+// SHA-256 (RFC 6234) and Base64URL (RFC 4648), for PKCE S256
 namespace {
 
 static const uint32_t kSha256K[64] = {
@@ -168,9 +166,7 @@ std::string urlEncode(const std::string& s) {
     return out;
 }
 
-// ---------------------------------------------------------------------------
-// Compact Spec-Compliant Byte-Mode QR Code Generator (ECC Level L, V1..V15)
-// ---------------------------------------------------------------------------
+// Byte-mode QR encoder (ISO/IEC 18004), ECC level L, versions 1 to 15
 namespace {
 
 struct QrVersionSpec {
@@ -421,9 +417,6 @@ bool generateQrCode(const std::string& text, QrMatrix& out) {
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// ChatGPTOAuth (PKCE + Local One-Shot Callback + libcurl Token Exchange)
-// ---------------------------------------------------------------------------
 ChatGPTOAuth::~ChatGPTOAuth() {
     cancel();
 }
@@ -466,7 +459,7 @@ bool ChatGPTOAuth::startLogin(const std::string& clientId, const std::string& ag
     std::string hostIp = detectLocalIpString();
     redirectUri_ = "http://" + hostIp + ":" + std::to_string(kCallbackPort) + "/callback";
 
-    // Bind non-blocking local callback listener on port 1455
+    // Non-blocking callback listener on port 1455
     listenFd_ = socket(AF_INET, SOCK_STREAM, 0);
     if (listenFd_ >= 0) {
         int opt = 1;
@@ -480,7 +473,7 @@ bool ChatGPTOAuth::startLogin(const std::string& clientId, const std::string& ag
             int flags = fcntl(listenFd_, F_GETFL, 0);
             if (flags >= 0) fcntl(listenFd_, F_SETFL, flags | O_NONBLOCK);
         } else {
-            closeListener(); // Still allow manual code paste fallback
+            closeListener(); // pasting the code by hand still works
         }
     }
 
@@ -507,7 +500,7 @@ bool ChatGPTOAuth::startLogin(const std::string& clientId, const std::string& ag
     state_ = OAuthState::WaitingForCallback;
 
 #if defined(__APPLE__) && !defined(__3DS__)
-    // On macOS desktop simulator, open the Sign in with ChatGPT URL automatically!
+    // On macOS, also open the login URL in the browser
     openInBrowser(authUrl_);
 #endif
 
@@ -563,7 +556,7 @@ void ChatGPTOAuth::poll() {
     if (returnedClientId.empty()) returnedClientId = extractQueryParam(req, "registered_client_id");
     std::string err  = extractQueryParam(req, "error");
 #ifndef __3DS__
-    // Log first line of callback request for easy debugging on desktop
+    // Log the request line, for debugging
     size_t nl = req.find('\n');
     std::fprintf(stderr, "[OAuth Callback] %s\n", req.substr(0, nl == std::string::npos ? 120 : nl).c_str());
 #endif

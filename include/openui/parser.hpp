@@ -10,15 +10,16 @@
 
 namespace openui {
 
-// Parse a complete (or auto-closed) OpenUI Lang program in batch mode.
+// Parses a whole program at once, auto-closing unclosed strings and brackets. isStreaming
+// skips the errors that only apply to a finished response (no statements, no root).
 Program parseProgram(const std::string& rawSource, const LibrarySpec& lib, bool isStreaming = false);
 
-// Progressive streaming parser implementing spec/language.md section 4:
-// - Caches completed statements so each chunk only parses newly completed + pending tail.
-// - Auto-closes unclosed strings/brackets on the pending tail.
-// - Pending statements that required implicit closing never overwrite completed statements.
-// - Reconciles automatically if a fence opener changes the prepared prefix.
-// - Calling finish() produces a Program byte-for-byte equivalent to parseProgram(fullText).
+// Streaming parser (spec/language.md section 4).
+// - Completed statements are cached; each chunk parses only new statements and the pending tail.
+// - The pending tail is auto-closed. A statement that needed auto-closing never replaces a
+//   completed one.
+// - If a fence opener changes the prepared prefix, it reparses.
+// - finish() returns the same Program as parseProgram(fullText).
 class StreamingParser {
 public:
     explicit StreamingParser(const LibrarySpec& lib);
@@ -45,10 +46,9 @@ private:
                          bool hadNonEmptyText) const;
 };
 
-// Incremental editing merge (spec/language.md section 7):
-// Merges `patchSource` into `currentSource` by statement name, handles `name = null`
-// deletion, and prunes statements unreachable from `root` (keeping state declarations
-// and statements referenced by Query/Mutation args).
+// Edit merge (spec/language.md section 7). Merges patchSource into currentSource by statement
+// name, deletes `name = null` statements, and prunes statements unreachable from `root`
+// (state declarations and statements used by Query/Mutation args are kept).
 std::string mergeStatements(const std::string& currentSource, const std::string& patchSource);
 
 } // namespace openui

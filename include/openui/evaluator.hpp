@@ -29,10 +29,10 @@ struct EvalContext {
     bool isStreaming = false;
 };
 
-// Evaluate an entire parsed OpenUI Program into a materialized Value tree + diagnostics.
+// Evaluates a parsed Program into a Value tree plus errors.
 EvalResult evaluateProgram(const EvalContext& ctx);
 
-// Evaluate a single expression (used by Runtime for action arguments, Query/Mutation args, etc.).
+// Evaluates one expression outside the tree (action, Query and Mutation arguments).
 Value evaluateStandaloneExpr(const ExprPtr& expr, const EvalContext& ctx,
                              const std::unordered_map<std::string, Value>* locals = nullptr);
 

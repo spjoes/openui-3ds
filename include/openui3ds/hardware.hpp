@@ -21,9 +21,8 @@ struct HardwareSnapshot {
     std::string platform = "Nintendo 3DS";
 };
 
-// On-device Nintendo 3DS hardware telemetry & motion sensor reader.
-// Uses libctru (ptmu, ac, HIDUSER_EnableAccelerometer/Gyroscope) on 3DS hardware,
-// and provides a realistic live simulation on the desktop SDL2 simulator.
+// Battery, Wi-Fi, 3D slider and motion readings. Uses libctru (ptmu, ac, HID accelerometer
+// and gyroscope) on 3DS and simulated values on desktop.
 class HardwareMonitor {
 public:
     HardwareMonitor() = default;
@@ -32,14 +31,14 @@ public:
     bool init();
     void shutdown();
 
-    // Poll hardware sensors once per frame; returns smoothed tilt offsets for gyro parallax
+    // Call once per frame. Updates the smoothed tilt read by smoothedTiltX/Y.
     void update(uint64_t nowMs, float slider3D);
 
     float smoothedTiltX() const { return tiltX_; }
     float smoothedTiltY() const { return tiltY_; }
 
-    // Register standard OpenUI 1.0 Host Query tool "3ds_hardware" on any Session.
-    // Fits spec/language.md section 6.1 & 6.4 (e.g. `hw = Query("3ds_hardware", {}, {...}, 1)`).
+    // Registers the "3ds_hardware" Query tool (spec/language.md sections 6.1 and 6.4),
+    // e.g. `hw = Query("3ds_hardware", {}, {...}, 1)`.
     void registerOpenUITools(openui::Session& session) const;
 
 private:

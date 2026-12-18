@@ -1,7 +1,4 @@
-#---------------------------------------------------------------------------------
-# OpenUI 3DS Native Renderer — Nintendo 3DS Homebrew Makefile (devkitARM)
-# Builds openui3ds.3dsx for physical Nintendo 3DS hardware & Citra/Azahar emulators
-#---------------------------------------------------------------------------------
+# 3DS build (devkitARM): openui3ds.3dsx, for hardware and the Citra/Azahar emulators
 .SUFFIXES:
 
 ifeq ($(strip $(DEVKITARM)),)
@@ -11,9 +8,7 @@ endif
 TOPDIR ?= $(CURDIR)
 include $(DEVKITARM)/3ds_rules
 
-#---------------------------------------------------------------------------------
-# Target & SMDH Metadata (shown in Homebrew Launcher)
-#---------------------------------------------------------------------------------
+# APP_* is the SMDH metadata the Homebrew Launcher shows
 TARGET          := openui3ds
 BUILD           := build_3ds
 SOURCES         := src/openui src/openui3ds app
@@ -23,9 +18,6 @@ APP_TITLE       := OpenUI 3DS
 APP_DESCRIPTION := Native OpenUI Lang 1.0 Generative UI Renderer for Nintendo 3DS
 APP_AUTHOR      := OpenUI 3DS Contributors
 
-#---------------------------------------------------------------------------------
-# Compiler & Linker Flags
-#---------------------------------------------------------------------------------
 ARCH            := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 
 CFLAGS          := -g -Wall -Wextra -O2 -mword-relocations -ffunction-sections $(ARCH)
@@ -39,9 +31,7 @@ LIBS            := -lcitro2d -lcitro3d -lcurl -lmbedtls -lmbedx509 -lmbedcrypto 
 
 LIBDIRS         := $(CTRULIB) $(PORTLIBS)
 
-#---------------------------------------------------------------------------------
-# Build Rules
-#---------------------------------------------------------------------------------
+# The first pass runs in the project root and re-runs make inside $(BUILD)
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 
 export OUTPUT   := $(CURDIR)/$(TARGET)
@@ -52,7 +42,7 @@ export DEPSDIR  := $(CURDIR)/$(BUILD)
 
 CFILES          := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CPPFILES        := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
-# Exclude desktop SDL2 backend on 3DS hardware builds
+# The SDL2 canvas is desktop-only
 CPPFILES        := $(filter-out sdl2_canvas.cpp,$(CPPFILES))
 
 export OFILES_SRC := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o)

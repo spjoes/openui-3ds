@@ -66,7 +66,7 @@ static void runUnitTests() {
     std::cout << "[Unit Tests] Running libopenui unit tests...\n";
     LibrarySpec lib = createStandard3DSLibrary();
 
-    // 1. Streaming == Batch Parse
+    // Streaming equals a batch parse
     std::string progText =
         "root = Stack([hdr, kpis, chart])\n"
         "hdr = Header(\"3DS Telemetry\", \"Live Stream\")\n"
@@ -84,7 +84,7 @@ static void runUnitTests() {
         ctx.library = &lib;
         ctx.isStreaming = true;
         EvalResult er = evaluateProgram(ctx);
-        (void)er; // Must never crash on any arbitrary chunk split
+        (void)er; // any chunk split must not crash
     }
     Program streamed = sp.finish();
     Program batched = parseProgram(progText, lib, false);
@@ -94,7 +94,7 @@ static void runUnitTests() {
     assert(sr.root.toConformanceJson() == br.root.toConformanceJson());
     assert(sr.errors.empty());
 
-    // 2. Built-in functions: @Filter, @Sort, @Count, @Sum, @Avg, @Min, @Max, @Round, @Each
+    // Built-in functions: @Filter, @Sort, @Count, @Sum, @Avg, @Min, @Max, @Round, @Each
     std::string funcProg =
         "$minScore = 50\n"
         "data = [{name: \"Zelda\", score: 95}, {name: \"Mario\", score: 88}, {name: \"Goomba\", score: 20}]\n"
@@ -110,7 +110,7 @@ static void runUnitTests() {
     assert((*children->arrVal)[0].getPropString("text") == "Mario: 8.8");
     assert((*children->arrVal)[1].getPropString("text") == "Zelda: 9.5");
 
-    // 3. Reactive state + Action (@Set, @Reset, @ToAssistant)
+    // State and actions (@Set, @Reset, @ToAssistant)
     sess.setState("$minScore", Value::makeNumber(90));
     children = sess.rootTree().getProp("children");
     assert(children && children->isArray() && children->arrVal->size() == 1);
@@ -129,7 +129,7 @@ static void runUnitTests() {
     assert(gotEvent);
     assert(sess.getState("$minScore").toNumber() == 50.0);
 
-    // 4. Incremental Editing (mergeStatements)
+    // Edit merge (mergeStatements)
     std::string base =
         "root = Stack([a, b])\n"
         "a = Text(\"Hello\")\n"
@@ -141,7 +141,7 @@ static void runUnitTests() {
     assert(merged.find("b =") == std::string::npos); // unreachable 'b' pruned
     assert(merged.find("c =") != std::string::npos);
 
-    // 5. Validation rules (all 9 rules)
+    // Validation rules
     Value rules = Value::makeObject({
         {"required", Value::makeBool(true)},
         {"email", Value::makeBool(true)},
@@ -163,7 +163,7 @@ static void runUnitTests() {
     assert(validateValue(Value::makeString("https://openui.com"), urlRules).valid);
     assert(!validateValue(Value::makeString("not a url"), urlRules).valid);
 
-    // 6. Query + Mutation lifecycle
+    // Query and Mutation lifecycle
     std::string qProg =
         "$status = \"open\"\n"
         "tickets = Query(\"listTickets\", {status: $status}, {rows: []})\n"
@@ -193,7 +193,7 @@ static void runUnitTests() {
     qc = qSess.rootTree().getProp("children");
     assert((*qc->arrVal)[1].getPropString("text") == "success");
 
-    // 7. Timed Query refresh (spec 6.1, 4th argument refreshSeconds)
+    // Timed Query refresh (spec 6.1, 4th argument refreshSeconds)
     int pollCount = 0;
     Session tSess(lib);
     tSess.registerTool("3ds_hardware", [&](const Value&) {
@@ -202,17 +202,17 @@ static void runUnitTests() {
     });
     tSess.setProgram("hw = Query(\"3ds_hardware\", {}, {batteryPercent: 0}, 1)\nroot = Stack([Metric(\"Batt\", hw.batteryPercent)])\n");
     assert(pollCount == 1);
-    tSess.tick(1000); // First tick triggers refresh (last == 0 -> runs)
+    tSess.tick(1000); // the first tick always refreshes
     assert(pollCount == 2);
-    tSess.tick(1500); // Only 500ms elapsed -> no refresh yet
+    tSess.tick(1500); // 500 ms later: too soon
     assert(pollCount == 2);
-    tSess.tick(2100); // 1100ms elapsed -> refreshes again!
+    tSess.tick(2100); // 1100 ms later: refreshes
     assert(pollCount == 3);
     const Value* tc = tSess.rootTree().getProp("children");
     assert(tc && tc->isArray() && (*tc->arrVal)[0].getPropNumber("value") == 83.0);
 
-    // 8. \uXXXX surrogate pairs combine into one code point (4-byte UTF-8), in JSON and in
-    //    OpenUI Lang string literals; an unpaired surrogate becomes U+FFFD
+    // \uXXXX surrogate pairs combine into one code point (4-byte UTF-8), in JSON and in
+    // OpenUI Lang string literals; an unpaired surrogate becomes U+FFFD
     Value js;
     assert(parseJson("\"a\\uD83D\\uDE00b\"", js) && js.strVal == "a\xF0\x9F\x98\x80" "b");
     assert(parseJson("\"\\u00e9\\u20AC\"", js) && js.strVal == "\xC3\xA9\xE2\x82\xAC");
@@ -224,7 +224,7 @@ static void runUnitTests() {
     const Value* uc = uSess.rootTree().getProp("children");
     assert(uc && uc->isArray() && (*uc->arrVal)[0].getPropString("text") == "\xF0\x9F\x8E\x89 done");
 
-    // 9. The host event log keeps only the most recent events
+    // The host event log keeps only the most recent events
     Session eSess(lib);
     eSess.setProgram("root = Stack([])\n");
     for (int i = 0; i < 70; ++i) {
@@ -374,7 +374,7 @@ static void runNormalizeTests() {
     assert(card.getPropString("title") == "Weekly");
     assert(typeOf(child(card, "children", 0)) == "BarChart");
 
-    // Older 3DS argument orders still render
+    // 3DS-only argument orders
     root = parseNormalized(
         "root = Stack([c, l, p])\n"
         "c = Card([Text(\"hi\")], \"Profile\", \"accent\")\n"
@@ -513,7 +513,7 @@ static void testMarkdown() {
     std::cout << "[Unit Tests] Markdown tests PASSED!\n";
 }
 
-// ---- Level 2: interaction cases (spec/fixtures/1.0/README.md, "Action and form cases") ----
+// Level 2: interaction cases (spec/fixtures/1.0/README.md, "Action and form cases").
 // Mounts the program in a Session, replays clicks, typing and tool results the way the
 // renderer does on a tap, then compares host events, state and tool calls.
 
@@ -707,7 +707,7 @@ int main(int argc, char** argv) {
         std::cerr << "Failed to load library.json: " << err << "\n";
         return 1;
     }
-    // Register @Upper custom function required by fixtures/1.0/README.md
+    // fixtures/1.0/README.md requires a custom @Upper function
     if (auto* fn = const_cast<FunctionSchema*>(lib.findFunction("Upper"))) {
         fn->impl = [](const Object& params, std::string&) -> Value {
             for (const auto& kv : params) {
@@ -812,7 +812,6 @@ int main(int argc, char** argv) {
             bool ok = true;
             std::string reason;
 
-            // Compare root
             if (const Value* expRoot = expected.getField("root")) {
                 Value gotRootJson;
                 parseJson(er.root.toConformanceJson(), gotRootJson);
@@ -823,7 +822,6 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // Compare unresolved set
             if (const Value* expUnres = expected.getField("unresolved")) {
                 std::set<std::string> expSet;
                 if (expUnres->isArray() && expUnres->arrVal) {
@@ -835,7 +833,6 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // Compare orphans set
             if (const Value* expOrph = expected.getField("orphans")) {
                 std::set<std::string> expSet;
                 if (expOrph->isArray() && expOrph->arrVal) {
@@ -847,7 +844,6 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // Compare incomplete
             if (const Value* expInc = expected.getField("incomplete")) {
                 if (er.incomplete != expInc->toBoolean()) {
                     ok = false;
@@ -855,7 +851,7 @@ int main(int argc, char** argv) {
                 }
             }
 
-            // Compare errors multiset (code + optional statementId)
+            // Errors compare as a multiset of code plus optional statementId
             if (const Value* expErrs = expected.getField("errors")) {
                 if (expErrs->isArray() && expErrs->arrVal) {
                     std::vector<OpenUIError> remaining = er.errors;

@@ -14,33 +14,33 @@ enum class TokenType : uint8_t {
     FuncName,   // @identifier (value omits '@')
     String,
     Number,
-    Bool,       // true | false
-    Null,       // null
-    Equals,     // =
-    EqEq,       // ==
-    NotEq,      // !=
-    Gt,         // >
-    Lt,         // <
-    GtEq,       // >=
-    LtEq,       // <=
-    Plus,       // +
-    Minus,      // -
-    Star,       // *
-    Slash,      // /
-    Percent,    // %
+    Bool,
+    Null,
+    Equals,
+    EqEq,
+    NotEq,
+    Gt,
+    Lt,
+    GtEq,
+    LtEq,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
     And,        // && or &
     Or,         // || or |
-    Bang,       // !
-    Question,   // ?
-    Colon,      // :
-    Dot,        // .
-    Comma,      // ,
-    LParen,     // (
-    RParen,     // )
-    LBrack,     // [
-    RBrack,     // ]
-    LBrace,     // {
-    RBrace,     // }
+    Bang,
+    Question,
+    Colon,
+    Dot,
+    Comma,
+    LParen,
+    RParen,
+    LBrack,
+    RBrack,
+    LBrace,
+    RBrace,
     Newline,
     Eof
 };
@@ -65,7 +65,7 @@ std::string prepareSourceText(const std::string& raw);
 // Auto-closes unclosed strings and brackets for progressive streaming (spec/language.md section 4).
 AutoCloseResult autoClose(const std::string& input);
 
-// Single-pass hand-rolled lexer (spec/language.md section 1.3). Never fails.
+// spec/language.md section 1.3. Never fails.
 std::vector<Token> tokenize(const std::string& input);
 
 // Raw statement split respecting bracket depth and multiline ternaries (spec/language.md section 1.4).

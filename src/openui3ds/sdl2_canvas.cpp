@@ -10,7 +10,7 @@ namespace openui3ds {
 
 namespace {
 
-// Compact 5x7 ASCII bitmap font (32..126) for crisp zero-dependency 3DS simulator rendering
+// 5x7 bitmap font for ASCII 32..126, so the simulator needs no font files
 static const uint8_t FONT_5X7[95][5] = {
     {0x00,0x00,0x00,0x00,0x00}, // ' '
     {0x00,0x00,0x5F,0x00,0x00}, // '!'
@@ -241,7 +241,7 @@ void SDL2Canvas::endFrame() {
     SDL_Rect topDst{0, 0, TOP_SCREEN_W * scale_, TOP_SCREEN_H * scale_};
     SDL_RenderCopy(renderer_, topLeftTex_, nullptr, &topDst);
 
-    // If simulated 3D slider > 0, blend right eye with subtle cyan tint to preview stereo parallax
+    // With the 3D slider up, add the right-eye image in cyan to show the parallax
     if (simSlider3D_ > 0.01f) {
         SDL_SetTextureBlendMode(topRightTex_, SDL_BLENDMODE_ADD);
         SDL_SetTextureColorMod(topRightTex_, 0, 120, 160);
@@ -257,7 +257,6 @@ void SDL2Canvas::endFrame() {
     SDL_Rect botDst{botX, botY, BOTTOM_SCREEN_W * scale_, BOTTOM_SCREEN_H * scale_};
     SDL_RenderCopy(renderer_, bottomTex_, nullptr, &botDst);
 
-    // Subtle bezel border around both 3DS screens
     SDL_SetRenderDrawColor(renderer_, 50, 62, 85, 255);
     SDL_RenderDrawRect(renderer_, &topDst);
     SDL_RenderDrawRect(renderer_, &botDst);
@@ -320,8 +319,7 @@ void SDL2Canvas::drawTriangle(float x0, float y0, float x1, float y1, float x2, 
     SDL_RenderGeometry(renderer_, nullptr, verts, 3, nullptr, 0);
 }
 
-// Decode UTF-8 to clean ASCII/Latin fallback for the 5x7 simulator bitmap font.
-// (On real Nintendo 3DS hardware, Citro2D renders full UTF-8 natively via the system font.)
+// Maps UTF-8 onto the ASCII the 5x7 font has. On 3DS, Citro2D draws UTF-8 with the system font.
 static std::string utf8ToBitmapText(const std::string& s) {
     std::string out;
     out.reserve(s.size());

@@ -1,9 +1,7 @@
-#---------------------------------------------------------------------------------
-# Host Build Makefile (macOS / Linux)
-# - Builds libopenui.a (reusable C++17 OpenUI Lang 1.0 library)
-# - Builds build/test_conformance (unit + official OpenUI 1.0 conformance runner)
-# - Builds build/openui3ds_sim (SDL2 Dual-Screen Nintendo 3DS Simulator)
-#---------------------------------------------------------------------------------
+# Host build (macOS / Linux):
+# - libopenui.a: the OpenUI Lang library
+# - build/test_conformance: unit tests and the OpenUI 1.0 conformance runner
+# - build/openui3ds_sim: the SDL2 simulator
 CXX      ?= clang++
 CXXFLAGS := -std=c++17 -O2 -Wall -Wextra -Iinclude -I.
 BUILD    := build

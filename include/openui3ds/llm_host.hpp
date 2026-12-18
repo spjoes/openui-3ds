@@ -19,10 +19,9 @@ struct ModelInfo {
     std::string displayName; // friendly name
 };
 
-// Spec-compliant OpenUI 1.0 Multi-Turn Host (spec/overview.md section 1.3 & language.md 6.3).
-// Manages conversation history, persists endpoint config on 3DS SD card (or local disk),
-// sends natural-language prompts and @ToAssistant follow-ups (with context & formState),
-// and streams OpenUI Lang responses directly into openui::Session.
+// Multi-turn host (spec/overview.md section 1.3, language.md section 6.3). Keeps the conversation
+// history, saves the endpoint config to the SD card (or local disk), sends prompts and
+// @ToAssistant follow-ups with their context and formState, and streams responses into a Session.
 class LLMHost {
 public:
     LLMHost();
@@ -36,7 +35,7 @@ public:
     void setModel(const std::string& model);
     const std::string& model() const { return model_; }
 
-    // Fetch live models available to the signed-in ChatGPT account or API key (/v1/models)
+    // Lists the models the signed-in account or API key can use (/v1/models)
     bool fetchAvailableModels();
     const std::vector<ModelInfo>& availableModels() const { return availableModels_; }
     void selectNextModel();
@@ -76,13 +75,13 @@ public:
     const std::string& activityStatus() const { return http_.statusText(); }
     const std::string& lastError() const { return lastError_; }
 
-    // Start a new user prompt turn and stream the OpenUI Lang response into session
+    // Starts a turn and streams the response into session
     bool sendUserPrompt(const std::string& prompt, openui::Session& session);
 
-    // Handle an OpenUI 1.0 continue_conversation HostEvent (@ToAssistant / Form submit)
+    // Sends a follow-up turn for a continue_conversation event (@ToAssistant, Form submit)
     bool sendActionFollowUp(const openui::HostEvent& ev, openui::Session& session);
 
-    // Poll active HTTP/SSE stream once per frame; records assistant turn when stream finishes
+    // Call once per frame. Adds the assistant turn to the history when the stream ends.
     void poll(openui::Session& session);
     void cancel();
 

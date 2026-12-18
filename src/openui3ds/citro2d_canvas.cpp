@@ -15,7 +15,7 @@ bool Citro2DCanvas::init() {
     if (initialized_) return true;
 
     gfxInitDefault();
-    gfxSet3D(true); // Enable hardware stereoscopic 3D on the Top Screen
+    gfxSet3D(true);
 
     // Every texture or mode switch in Citro2D is a separate draw call in this buffer, and a
     // full buffer is a hard panic in libctru, so give long pages plenty of room.
@@ -282,7 +282,8 @@ void Citro2DCanvas::drawTexture(uint32_t id, float x, float y, float w, float h,
 }
 
 void Citro2DCanvas::setClip(const Rect& r) {
-    // Note: 3DS GPU framebuffer is rotated 90 degrees CCW internally (240x400 / 240x320)
+    // The framebuffer is rotated 90 degrees CCW (240x400 / 240x320), so the scissor rect
+    // passed to C3D_SetScissor below is rotated too.
     int screenH = (activeTarget_ == ScreenTarget::Bottom) ? BOTTOM_SCREEN_H : TOP_SCREEN_H;
     int screenW = (activeTarget_ == ScreenTarget::Bottom) ? BOTTOM_SCREEN_W : TOP_SCREEN_W;
     u32 left   = static_cast<u32>(std::clamp<int>(static_cast<int>(r.x), 0, screenW));

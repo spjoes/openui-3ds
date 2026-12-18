@@ -15,9 +15,6 @@
 
 namespace openui3ds {
 
-// ---------------------------------------------------------------------------
-// SimulatedStreamer
-// ---------------------------------------------------------------------------
 void SimulatedStreamer::start(const std::string& fullProgram, size_t charsPerTick, uint64_t intervalMs) {
     source_ = fullProgram;
     cursor_ = 0;
@@ -54,9 +51,6 @@ bool SimulatedStreamer::tick(uint64_t nowMs, openui::Session& session) {
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// HttpStreamClient (Direct 3DS Wi-Fi HTTPS via libcurl + mbedTLS + curl_multi)
-// ---------------------------------------------------------------------------
 namespace {
 bool g_netInitialized = false;
 #ifdef __3DS__
@@ -159,13 +153,13 @@ size_t HttpStreamClient::writeCallback(char* ptr, size_t size, size_t nmemb, voi
 void HttpStreamClient::onChunkReceived(const char* data, size_t len) {
     sseBuf_.append(data, len);
 
-    // Detect SSE format (`data: ...`) vs raw OpenUI Lang stream
+    // SSE (`data: ...`) or raw OpenUI Lang
     if (!sawSSE_ && sseBuf_.find("data:") != std::string::npos) {
         sawSSE_ = true;
     }
 
     if (!sawSSE_) {
-        // If response looks like a JSON error object, hold until done; otherwise stream raw OpenUI
+        // A body starting with '{' may be a JSON error, so hold it until done; otherwise stream it raw
         if (!sseBuf_.empty() && sseBuf_[0] != '{') {
             pendingTokens_ += sseBuf_;
             sseBuf_.clear();
@@ -193,7 +187,7 @@ void HttpStreamClient::onChunkReceived(const char* data, size_t len) {
             }
             openui::Value doc;
             if (openui::parseJson(payload, doc)) {
-                // 1. OpenAI Responses API (/v1/responses) — used by Sign in with ChatGPT
+                // Responses API events (/v1/responses, Sign in with ChatGPT)
                 const openui::Value* evType = doc.getField("type");
                 if (evType && evType->isString()) {
                     const std::string& et = evType->strVal;
@@ -223,7 +217,7 @@ void HttpStreamClient::onChunkReceived(const char* data, size_t len) {
                         }
                     }
                 }
-                // 2. OpenAI Chat Completions API (/v1/chat/completions) — API keys / Ollama / OpenRouter
+                // Chat Completions chunks (/v1/chat/completions: API keys, Ollama, OpenRouter)
                 const openui::Value* choices = doc.getField("choices");
                 if (choices && choices->isArray() && choices->arrVal && !choices->arrVal->empty()) {
                     const openui::Value* delta = (*choices->arrVal)[0].getField("delta");
@@ -286,7 +280,7 @@ bool HttpStreamClient::startPost(const std::string& url, const std::string& json
     active_ = true;
     statusText_ = "Connecting...";
 
-    // Kick off non-blocking DNS/TLS handshake immediately
+    // Start DNS and the TLS handshake now instead of on the first poll
     int running = 0;
     curl_multi_perform(multi_, &running);
     return true;
@@ -314,7 +308,7 @@ void HttpStreamClient::poll(openui::Session& session) {
     }
 
     if (doneMarker_ || running == 0) {
-        // Check HTTP status / curl result for helpful error diagnostics
+        // Turn curl failures and HTTP error statuses into lastError_
         int msgsLeft = 0;
         while (CURLMsg* msg = curl_multi_info_read(multi_, &msgsLeft)) {
             if (msg->msg == CURLMSG_DONE && msg->data.result != CURLE_OK) {
@@ -347,7 +341,7 @@ void HttpStreamClient::poll(openui::Session& session) {
                 lastError_ = buf;
             }
         }
-        // If non-SSE JSON response arrived with non-streaming completion, extract content
+        // A plain JSON (non-streaming) completion: pull out its content
         if (!sawSSE_ && !sseBuf_.empty() && lastError_.empty()) {
             openui::Value doc;
             if (openui::parseJson(sseBuf_, doc)) {

@@ -13,8 +13,7 @@
 
 namespace openui3ds {
 
-// Native Nintendo 3DS Canvas using libctru + Citro3D + Citro2D with hardware
-// stereoscopic 3D dual-eye rendering and native swkbd software keyboard.
+// 3DS canvas: Citro2D drawing, one pass per eye for stereoscopic 3D, swkbd for text input.
 class Citro2DCanvas : public Canvas {
 public:
     Citro2DCanvas() = default;

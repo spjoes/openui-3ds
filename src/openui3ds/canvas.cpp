@@ -9,7 +9,7 @@ void Canvas::drawRoundedRect(float x, float y, float w, float h, float radius, C
         drawRect(x, y, w, h, color, depth);
         return;
     }
-    // Center cross rects + 4 corner circles
+    // Three rects for the cross, a circle in each corner
     drawRect(x + radius, y, w - 2.0f * radius, h, color, depth);
     drawRect(x, y + radius, radius, h - 2.0f * radius, color, depth);
     drawRect(x + w - radius, y + radius, radius, h - 2.0f * radius, color, depth);

@@ -244,7 +244,7 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, openui::Session
         return (cy - y) + 18.0f;
     }
 
-    // --- Callout (word-wrapped!) ---
+    // --- Callout ---
     if (t == "Callout") {
         std::string var = node.getPropString("variant", "info");
         std::string title = node.getPropString("title");
@@ -276,7 +276,7 @@ std::optional<float> Renderer::renderContentNode(Canvas& canvas, openui::Session
         return h;
     }
 
-    // --- Metric (Stereoscopic 3D elevated KPI tile) ---
+    // --- Metric (a KPI tile, raised in 3D) ---
     if (t == "Metric") {
         std::string label = node.getPropString("label");
         std::string valStr = node.getPropString("value");

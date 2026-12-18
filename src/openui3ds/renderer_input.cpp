@@ -39,12 +39,12 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
         return;
     }
 
-    // Circle Pad always smoothly scrolls the Top Screen (Display Stage)
+    // Circle Pad scrolls the top screen
     if (std::fabs(input.circleY) > 0.15f) {
         topScrollY_ = std::clamp(topScrollY_ - input.circleY * 4.5f, 0.0f, maxTopScroll);
     }
 
-    // D-Pad focus navigation across interactive widgets on Bottom Screen
+    // D-Pad moves focus between the touchscreen widgets
     if (!widgets_.empty()) {
         if (input.keysDown & InputState::BTN_DOWN) {
             focusedIndex_ = (focusedIndex_ + 1) % static_cast<int>(widgets_.size());
@@ -54,7 +54,7 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
         if (focusedIndex_ >= static_cast<int>(widgets_.size())) focusedIndex_ = 0;
 
         const auto& fw = widgets_[static_cast<size_t>(focusedIndex_)];
-        // Left/Right adjusts focused Slider
+        // Left/Right adjusts a focused Slider
         if (fw.kind == InteractiveWidget::Kind::Slider &&
             ((input.keysDown & InputState::BTN_LEFT) || (input.keysDown & InputState::BTN_RIGHT))) {
             SliderRange s = sliderRange(fw);
@@ -68,7 +68,7 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
             activateWidget(fw, session, canvas);
         }
     } else {
-        // Scroll Top Screen with D-pad when there are no interactive widgets
+        // With no widgets, the D-Pad scrolls the top screen
         if (input.keysHeld & InputState::BTN_DOWN) {
             topScrollY_ = std::clamp(topScrollY_ + 3.5f, 0.0f, maxTopScroll);
         }
@@ -77,11 +77,11 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
         }
     }
 
-    // Touchscreen tap & drag on Bottom Screen
+    // Touch: a drag scrolls, a release that barely moved is a tap
     if (input.touchDown) {
         touchDragging_ = true;
         touchStartY_ = input.touchY;
-        // If bottom screen doesn't overflow, dragging scrolls the Top Screen!
+        // If the bottom screen doesn't overflow, dragging scrolls the top screen
         touchDragTargetsTop_ = (maxBotScroll <= 1.0f && maxTopScroll > 1.0f);
         touchStartScrollY_ = touchDragTargetsTop_ ? topScrollY_ : bottomScrollY_;
         touchTotalMove_ = 0.0f;
@@ -98,19 +98,17 @@ void Renderer::handleInput(const InputState& input, openui::Session& session, Ca
     } else if (input.touchUp && touchDragging_) {
         touchDragging_ = false;
         if (touchTotalMove_ <= 8.0f) {
-            // 1. Check bottom header mode toggle pill
+            // Tap targets, in priority order: mode pill, dock, then the page's widgets
             if (MODE_PILL.contains(input.touchX, input.touchY)) {
                 cycleBottomMode();
                 return;
             }
-            // 2. Check persistent bottom touch dock
             for (const auto& dw : dockWidgets_) {
                 if (dw.bounds.contains(input.touchX, input.touchY)) {
                     activateWidget(dw, session, canvas, input.touchX);
                     return;
                 }
             }
-            // 3. Check interactive OpenUI widgets on Bottom Control Deck
             if (bottomMode_ == BottomMode::InteractiveUI &&
                 input.touchY >= HEADER_H && input.touchY < (BOTTOM_SCREEN_H - DOCK_H)) {
                 for (size_t i = 0; i < widgets_.size(); ++i) {
@@ -295,7 +293,7 @@ void Renderer::activateWidget(const InteractiveWidget& w, openui::Session& sessi
             } else {
                 localTabState_[w.id] = val;
             }
-            topScrollY_ = 0.0f; // Reset top screen scroll on tab switch
+            topScrollY_ = 0.0f;
             break;
         }
     }

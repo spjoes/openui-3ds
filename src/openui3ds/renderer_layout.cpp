@@ -352,7 +352,7 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, openui::Session&
         return cy - y;
     }
 
-    // --- ListItem / Row (word-wrapped!) ---
+    // --- ListItem / Row ---
     if (t == "ListItem" || t == "Row") {
         std::string title = node.getPropString("title");
         std::string sub = node.getPropString("subtitle");
@@ -395,7 +395,7 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, openui::Session&
         return h;
     }
 
-    // --- Tabs / TabItem (Smart Dual-Screen Split: Tab Bar on Bottom, Display Content on Top!) ---
+    // --- Tabs / TabItem (tab strip on the touchscreen, content on the top screen) ---
     if (t == "Tabs") {
         const openui::Array* items = node.getPropArray("items");
         const openui::Value* activeProp = node.getProp("activeTab");
@@ -414,7 +414,7 @@ std::optional<float> Renderer::renderLayoutNode(Canvas& canvas, openui::Session&
         }
 
         float cy = y;
-        // Draw interactive tab strip on Bottom Screen (or both inside an explicit DualScreen branch)
+        // The tab strip goes on the touchscreen, or on both screens inside a DualScreen branch
         bool showTabBar = (!isTopScreen || insideExplicitBranch);
         if (showTabBar) {
             float tabW = maxW / static_cast<float>(items->size());
