@@ -1,4 +1,5 @@
 #include "openui3ds/oauth.hpp"
+#include "openui3ds/open_url.hpp"
 #include "openui3ds/stream_client.hpp"
 
 #include "openui/value.hpp"
@@ -513,8 +514,7 @@ bool ChatGPTOAuth::startLogin(const std::string& clientId, const std::string& ag
 
 #if defined(__APPLE__) && !defined(__3DS__)
     // On macOS desktop simulator, open the Sign in with ChatGPT URL automatically!
-    std::string cmd = "open \"" + authUrl_ + "\" >/dev/null 2>&1 &";
-    (void)std::system(cmd.c_str());
+    openInBrowser(authUrl_);
 #endif
 
     return true;

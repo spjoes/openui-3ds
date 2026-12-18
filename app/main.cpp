@@ -1,6 +1,7 @@
 #include "app/demos.hpp"
 #include "app/screens.hpp"
 #include "openui/runtime.hpp"
+#include "openui3ds/open_url.hpp"
 #include "openui3ds/hardware.hpp"
 #include "openui3ds/llm_host.hpp"
 #include "openui3ds/renderer.hpp"
@@ -577,9 +578,7 @@ int main(int argc, char** argv) {
                 Rect bBack{16, 112, 288, 36};
                 if (bOpen.contains(input.touchX, input.touchY)) {
 #if defined(__APPLE__) && !defined(__3DS__)
-                    std::string cmd = "open \"" + activeUrl + "\" >/dev/null 2>&1 &";
-                    (void)std::system(cmd.c_str());
-                    lastToast = "Opened in browser";
+                    lastToast = openui3ds::openInBrowser(activeUrl) ? "Opened in browser" : "Can't open that link";
 #elif defined(__3DS__)
                     // Launch Nintendo 3DS Internet Browser applet (NS_APPID_WEB)
                     u8 buf[0x400];
