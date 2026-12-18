@@ -11,6 +11,7 @@
 #include <cassert>
 #include <cctype>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -429,6 +430,177 @@ static void testMarkdown() {
     std::cout << "[Unit Tests] Markdown tests PASSED!\n";
 }
 
+// ---- Level 2: interaction cases (spec/fixtures/1.0/README.md, "Action and form cases") ----
+// Mounts the program in a Session, replays clicks, typing and tool results the way the
+// renderer does on a tap, then compares host events, state and tool calls.
+
+struct Mounted {
+    std::string type;
+    const Value* node;
+    std::string formName;
+};
+
+static void collectMounted(const Value& v, const std::string& formName, std::map<std::string, Mounted>& out) {
+    if (v.isComponent()) {
+        std::string form = formName;
+        if (v.compVal->type == "Form") form = v.getPropString("name");
+        if (!v.compVal->statementId.empty()) out[v.compVal->statementId] = {v.compVal->type, &v, form};
+        for (const auto& kv : v.compVal->props) collectMounted(kv.second, form, out);
+    } else if (v.isArray() && v.arrVal) {
+        for (const auto& x : *v.arrVal) collectMounted(x, formName, out);
+    } else if (v.isObject() && v.objVal) {
+        for (const auto& kv : *v.objVal) collectMounted(kv.second, formName, out);
+    }
+}
+
+static Value toJsonValue(const Value& v) {
+    Value out;
+    parseJson(v.toJson(), out);
+    return out;
+}
+
+static bool runInteractionCase(const fs::path& caseDir, const LibrarySpec& lib, std::string& reason) {
+    Value doc;
+    if (!parseJson(readFile(caseDir / "interactions.json"), doc)) {
+        reason = "bad interactions.json\n";
+        return false;
+    }
+    const Value* steps = doc.getField("interactions");
+    const Value* expected = doc.getField("expected");
+    if (!steps || !steps->isArray() || !steps->arrVal || !expected) {
+        reason = "interactions.json has no interactions or expected\n";
+        return false;
+    }
+
+    Session session(lib);
+    auto toolResults = std::make_shared<std::map<std::string, Value>>();
+    auto toolCalls = std::make_shared<std::vector<std::pair<std::string, std::string>>>();
+    auto setTool = [&](const std::string& name, const Value& result) {
+        if (!toolResults->count(name)) {
+            session.registerTool(name, [name, toolResults, toolCalls](const Value& args) {
+                std::string a = args.toJson();
+                if (toolCalls->empty() || toolCalls->back() != std::make_pair(name, a)) {
+                    toolCalls->emplace_back(name, a);  // consecutive identical calls count once
+                }
+                return ToolCallResult{true, toolResults->at(name), ""};
+            });
+        }
+        (*toolResults)[name] = result;
+    };
+
+    // Tool results given before the first user interaction apply before the program mounts.
+    size_t i = 0;
+    for (; i < steps->arrVal->size(); ++i) {
+        const Value& st = (*steps->arrVal)[i];
+        const Value* tool = st.getField("tool");
+        if (!tool) break;
+        const Value* res = st.getField("result");
+        setTool(tool->strVal, res ? *res : Value::makeNull());
+    }
+    session.setProgram(readFile(caseDir / "input.oui"));
+
+    for (; i < steps->arrVal->size(); ++i) {
+        const Value& st = (*steps->arrVal)[i];
+        std::map<std::string, Mounted> mounted;
+        collectMounted(session.rootTree(), "", mounted);
+
+        if (const Value* tool = st.getField("tool")) {
+            const Value* res = st.getField("result");
+            setTool(tool->strVal, res ? *res : Value::makeNull());
+        } else if (const Value* click = st.getField("click")) {
+            auto it = mounted.find(click->strVal);
+            if (it == mounted.end() || it->second.type != "Button") {
+                reason += "no Button named " + click->strVal + "\n";
+                return false;
+            }
+            const Value* action = it->second.node->getProp("action");
+            if (action && action->isAction() && action->actVal) {
+                // Copy first, like the renderer's widgets do: @Set re-evaluates and frees the tree.
+                ActionList actions = *action->actVal;
+                std::string formName = it->second.formName;
+                session.dispatchAction(actions, formName);
+            }
+        } else if (const Value* type = st.getField("type")) {
+            if (!type->isArray() || !type->arrVal || type->arrVal->size() != 2) {
+                reason += "bad type interaction\n";
+                return false;
+            }
+            const std::string& id = (*type->arrVal)[0].strVal;
+            Value text = Value::makeString((*type->arrVal)[1].strVal);
+            auto it = mounted.find(id);
+            if (it == mounted.end() || it->second.type != "Input") {
+                reason += "no Input named " + id + "\n";
+                return false;
+            }
+            Value node = *it->second.node;  // setState re-evaluates and frees the tree
+            std::string formName = it->second.formName;
+            // Same writes as the renderer's Input: the bound $variable and the form field.
+            const Value* bound = node.getProp("value");
+            if (bound && bound->isBinding() && bound->bindVal) session.setState(bound->bindVal->stateName, text);
+            const Value* rules = node.getProp("rules");
+            Value rulesVal = rules ? *rules : Value::makeNull();
+            session.setFormField(formName, node.getPropString("name"), text, "input", rulesVal);
+        }
+    }
+
+    bool ok = true;
+    if (const Value* expEvents = expected->getField("events")) {
+        const auto& got = session.emittedEvents();
+        size_t n = expEvents->arrVal ? expEvents->arrVal->size() : 0;
+        if (got.size() != n) {
+            ok = false;
+            reason += "expected " + std::to_string(n) + " events, got " + std::to_string(got.size()) + "\n";
+        }
+        for (size_t e = 0; e < std::min(n, got.size()); ++e) {
+            const Value& exp = (*expEvents->arrVal)[e];
+            const HostEvent& ev = got[e];
+            if (!exp.objVal) continue;
+            for (const auto& kv : *exp.objVal) {  // compared on the keys it lists only
+                bool match = true;
+                if (kv.first == "type") match = kv.second.strVal == ev.type;
+                else if (kv.first == "humanFriendlyMessage") match = kv.second.strVal == ev.humanFriendlyMessage;
+                else if (kv.first == "formName") match = kv.second.isNull() ? ev.formName.empty() : kv.second.strVal == ev.formName;
+                else if (kv.first == "params") match = jsonValuesEqual(toJsonValue(ev.params), kv.second);
+                else if (kv.first == "formState") match = jsonValuesEqual(toJsonValue(ev.formState), kv.second);
+                if (!match) {
+                    ok = false;
+                    reason += "event " + std::to_string(e) + " " + kv.first + ": expected " + kv.second.toJson() + "\n";
+                }
+            }
+        }
+    }
+    if (const Value* expState = expected->getField("state")) {
+        if (expState->objVal) {
+            for (const auto& kv : *expState->objVal) {
+                Value got = toJsonValue(session.getState(kv.first));
+                if (!jsonValuesEqual(got, kv.second)) {
+                    ok = false;
+                    reason += "state " + kv.first + ": got " + got.toJson() + ", expected " + kv.second.toJson() + "\n";
+                }
+            }
+        }
+    }
+    if (const Value* expCalls = expected->getField("toolCalls")) {
+        size_t n = expCalls->arrVal ? expCalls->arrVal->size() : 0;
+        if (toolCalls->size() != n) {
+            ok = false;
+            reason += "expected " + std::to_string(n) + " tool calls, got " + std::to_string(toolCalls->size()) + "\n";
+        }
+        for (size_t c = 0; c < std::min(n, toolCalls->size()); ++c) {
+            const Value& exp = (*expCalls->arrVal)[c];
+            Value gotArgs;
+            parseJson((*toolCalls)[c].second, gotArgs);
+            const Value* expTool = exp.getField("tool");
+            const Value* expArgs = exp.getField("args");
+            if ((expTool && expTool->strVal != (*toolCalls)[c].first) || (expArgs && !jsonValuesEqual(gotArgs, *expArgs))) {
+                ok = false;
+                reason += "tool call " + std::to_string(c) + ": got " + (*toolCalls)[c].first + " " + (*toolCalls)[c].second + "\n";
+            }
+        }
+    }
+    return ok;
+}
+
 int main(int argc, char** argv) {
     runUnitTests();
     runNormalizeTests();
@@ -469,6 +641,8 @@ int main(int argc, char** argv) {
     int passed = 0;
     int failed = 0;
     int total = 0;
+    int l2Passed = 0;
+    int l2Total = 0;
 
     std::vector<fs::path> areas = {"grammar", "entry", "evaluation", "streaming", "editing", "state", "errors", "actions"};
     for (const auto& area : areas) {
@@ -631,10 +805,21 @@ int main(int argc, char** argv) {
                 failed++;
                 std::cout << "  FAIL " << caseName << ":\n  " << reason;
             }
+
+            if (fs::exists(caseDir / "interactions.json")) {
+                l2Total++;
+                std::string why;
+                if (runInteractionCase(caseDir, lib, why)) {
+                    l2Passed++;
+                } else {
+                    std::cout << "  FAIL (interactions) " << caseName << ":\n  " << why;
+                }
+            }
         }
     }
 
     std::cout << "\n[Conformance Suite] Passed " << passed << " / " << total
               << " cases (" << failed << " failed)\n";
-    return 0;
+    std::cout << "[Conformance Suite] Level 2 interactions: passed " << l2Passed << " / " << l2Total << "\n";
+    return (failed == 0 && l2Passed == l2Total) ? 0 : 1;
 }

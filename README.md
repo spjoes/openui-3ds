@@ -10,7 +10,7 @@ Native C++17 [OpenUI Lang 1.0](https://github.com/thesysdev/openui) parser, runt
 
 The repo is split into two libraries and a showcase app:
 
-- `libopenui` (`include/openui/`, `src/openui/`): platform-independent C++17 OpenUI Lang 1.0 lexer, streaming parser (`autoClose`, statement caching, `mergeStatements`), evaluator (all 14 `@` built-ins, ECMA-262 coercion, `$state`, forms, all 9 validation rules, `Query`/`Mutation`, error recovery). Passes **59/59** official OpenUI 1.0 conformance fixtures.
+- `libopenui` (`include/openui/`, `src/openui/`): platform-independent C++17 OpenUI Lang 1.0 lexer, streaming parser (`autoClose`, statement caching, `mergeStatements`), evaluator (all 14 `@` built-ins, ECMA-262 coercion, `$state`, forms, all 9 validation rules, `Query`/`Mutation`, error recovery). Passes all **59/59** official OpenUI 1.0 conformance fixtures (level 1) and all **12/12** interaction cases (level 2: clicks, typing and tool results replayed against the runtime, checking host events, state and tool calls).
 - `libopenui3ds` (`include/openui3ds/`, `src/openui3ds/`): layout engine and renderer for 64 components (the official OpenUI `openuiLibrary` set plus 3DS additions) targeting Citro2D/Citro3D on 3DS (`#ifdef __3DS__`) and an SDL2 dual-screen simulator on macOS/Linux (`#ifndef __3DS__`).
   The renderer is split by component family: `renderer_layout.cpp`, `renderer_content.cpp`, `renderer_charts.cpp`, `renderer_forms.cpp` and `renderer_markdown.cpp`, with screen passes in `renderer.cpp`, Modal and calendar overlays in `renderer_overlays.cpp`, and touch and button handling in `renderer_input.cpp`. `image_cache.cpp` downloads and decodes images; `markdown.cpp` parses Markdown.
 - `app/`: homebrew app with 6 built-in offline demos, a first-run setup wizard, voice prompts, live progressive streaming playback, and direct HTTPS LLM streaming over 3DS Wi-Fi.
@@ -86,7 +86,7 @@ make -f Makefile.host all
 # Run unit tests
 ./build/test_conformance
 
-# Run official OpenUI 1.0 conformance fixtures (59/59)
+# Run official OpenUI 1.0 conformance fixtures (59/59 level 1, 12/12 level 2 interactions)
 git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
 ./build/test_conformance /tmp/openui-spec/spec/fixtures/1.0
 
