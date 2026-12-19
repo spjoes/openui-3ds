@@ -1,6 +1,7 @@
 #pragma once
 
 #include "openui/runtime.hpp"
+#include "openui3ds/sse_decoder.hpp"
 
 #include <cstdint>
 #include <string>
@@ -62,13 +63,10 @@ private:
     CURL* easy_ = nullptr;
     curl_slist* headers_ = nullptr;
     std::string postBody_;
-    std::string sseBuf_;
-    std::string pendingTokens_;
+    SseDecoder decoder_;
     std::string lastError_;
     std::string statusText_;
     bool active_ = false;
-    bool sawSSE_ = false;
-    bool doneMarker_ = false;
 
     static size_t writeCallback(char* ptr, size_t size, size_t nmemb, void* userdata);
     void onChunkReceived(const char* data, size_t len);

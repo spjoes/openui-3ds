@@ -334,6 +334,7 @@ struct MidStreamResult {
     std::string problem;  // "" if every value survived
     size_t used = 0;
     size_t beforeLastChunk = 0;  // used while more of the program had still to arrive
+    size_t picked = 0;  // tabs, sections and carousel slides picked mid-stream
 };
 
 MidStreamResult useControlsWhileStreaming(const LibrarySpec& lib, const std::string& src, const std::vector<size_t>& cuts) {
@@ -357,6 +358,17 @@ MidStreamResult useControlsWhileStreaming(const LibrarySpec& lib, const std::str
         bool kind = w.kind == K::Input || w.kind == K::Switch || w.kind == K::Select || w.kind == K::Slider || w.kind == K::Radio;
         return kind && (!w.fieldName.empty() || !w.bindingState.empty());
     };
+    // The renderer's own state: a Tabs strip without a binding, Accordion and SectionBlock
+    // headers, and Carousel arrows. The last target of each in the frame it first appears is
+    // tapped, and the pick must still hold when the stream ends.
+    auto isLocalPick = [](const InteractiveWidget& w) {
+        return (w.kind == K::Tab && w.bindingState.empty()) || w.kind == K::CarouselNav;
+    };
+    struct Picked {
+        std::string id, value;
+        size_t atByte;
+    };
+    std::vector<Picked> picked;
     std::vector<std::string> seen;
     MidStreamResult out;
     size_t pos = 0;
@@ -382,6 +394,31 @@ MidStreamResult useControlsWhileStreaming(const LibrarySpec& lib, const std::str
             }
             used.push_back({w, text, detail::readField(s, w).toJson(), pos});
         }
+        std::vector<InteractiveWidget> pick;
+        for (const auto& w : r.widgets()) {
+            if (!isLocalPick(w) || w.id.empty()) continue;
+            bool known = std::any_of(picked.begin(), picked.end(), [&](const Picked& p) { return p.id == w.id; });
+            if (known) continue;
+            auto last = std::find_if(pick.begin(), pick.end(), [&](const InteractiveWidget& x) { return x.id == w.id; });
+            if (last == pick.end()) pick.push_back(w);
+            else *last = w;
+        }
+        for (const auto& w : pick) {
+            std::string why;
+            auto same = [&](const InteractiveWidget& x) {
+                return x.kind == w.kind && x.id == w.id && x.extraData.toJson() == w.extraData.toJson();
+            };
+            if (!tapWidget(r, s, c, same, why)) {
+                out.problem = "picking a tab, section or slide at byte " + std::to_string(pos) + ": " + why;
+                return out;
+            }
+            auto it = r.localSelections().find(w.id);
+            if (it == r.localSelections().end()) {
+                out.problem = "tapping " + w.label + " at byte " + std::to_string(pos) + " picked nothing";
+                return out;
+            }
+            picked.push_back({w.id, it->second, pos});
+        }
     }
     s.finishStream();
     s.tick(kClockMs);
@@ -397,6 +434,16 @@ MidStreamResult useControlsWhileStreaming(const LibrarySpec& lib, const std::str
             return out;
         }
     }
+    out.picked = picked.size();
+    for (const auto& p : picked) {
+        auto it = r.localSelections().find(p.id);
+        std::string now = it == r.localSelections().end() ? "<none>" : it->second;
+        if (now != p.value) {
+            out.problem = "a tab, section or slide picked at byte " + std::to_string(p.atByte) +
+                          " was reset by later chunks: " + p.value + " became " + now;
+            return out;
+        }
+    }
     for (const auto& w : r.widgets()) {
         if (w.kind != K::Input || w.bounds.y + w.bounds.h <= detail::HEADER_H || w.bounds.y >= BOTTOM_SCREEN_H) continue;
         for (const auto& u : used)
@@ -404,6 +451,54 @@ MidStreamResult useControlsWhileStreaming(const LibrarySpec& lib, const std::str
                 out.problem = "text typed at byte " + std::to_string(u.atByte) + " is not drawn in its Input";
     }
     return out;
+}
+
+// Chat-library behavior: a FollowUpItem tap sends its text as the next user message, and a
+// SectionBlock opens the newest section while it streams, then the first once the stream ends.
+std::string checkChatBlocks(const LibrarySpec& lib) {
+    {
+        Session s(lib);
+        Renderer r;
+        RecordingCanvas c;
+        s.setProgram("root = FollowUpBlock([FollowUpItem(\"Tell me more\"), \"Show an example\"])");
+        for (const char* text : {"Tell me more", "Show an example"}) {
+            std::string why;
+            auto isItem = [&](const InteractiveWidget& w) {
+                return w.kind == InteractiveWidget::Kind::ListItem && w.label == text;
+            };
+            if (!tapWidget(r, s, c, isItem, why)) return std::string("FollowUpItem ") + text + ": " + why;
+            const auto& evs = s.emittedEvents();
+            if (evs.empty() || evs.back().type != "continue_conversation" || evs.back().humanFriendlyMessage != text)
+                return std::string("tapping FollowUpItem ") + text + " didn't send it as a message";
+        }
+    }
+    {
+        const std::string src =
+            "root = SectionBlock([a, b])\n"
+            "a = SectionItem(\"a\", \"First\", [TextContent(\"Alphabody\")])\n"
+            "b = SectionItem(\"b\", \"Second\", [TextContent(\"Betabody\")])\n";
+        Session s(lib);
+        Renderer r;
+        RecordingCanvas c;
+        s.reset();
+        s.pushChunk(src);
+        s.tick(kClockMs);
+        r.renderFrame(c, s, 1.0f);
+        if (c.log.find("Betabody") == std::string::npos || c.log.find("Alphabody") != std::string::npos)
+            return "SectionBlock doesn't show the newest section while it streams";
+        s.finishStream();
+        s.tick(kClockMs);
+        r.renderFrame(c, s, 1.0f);
+        if (c.log.find("Alphabody") == std::string::npos || c.log.find("Betabody") != std::string::npos)
+            return "SectionBlock doesn't go back to the first section when the stream ends";
+        s.setProgram("root = SectionBlock([SectionItem(\"a\", \"First\", [TextContent(\"Alphabody\")]), "
+                     "SectionItem(\"b\", \"Second\", [TextContent(\"Betabody\")])], false)");
+        s.tick(kClockMs);
+        r.renderFrame(c, s, 1.0f);
+        if (c.log.find("Alphabody") == std::string::npos || c.log.find("Betabody") == std::string::npos)
+            return "SectionBlock with isFoldable=false doesn't show every section";
+    }
+    return "";
 }
 
 bool readFile(const std::filesystem::path& p, std::string& out) {
@@ -485,6 +580,7 @@ int main(int argc, char** argv) {
     // Form controls used while streaming, 1 byte at a time.
     size_t usedCount = 0;
     size_t usedEarly = 0;
+    size_t pickedCount = 0;
     int usingFailed = 0;
     for (const auto& [name, src] : programs) {
         std::vector<size_t> byteCuts;
@@ -492,19 +588,32 @@ int main(int argc, char** argv) {
         MidStreamResult res = useControlsWhileStreaming(lib, src, byteCuts);
         usedCount += res.used;
         usedEarly += res.beforeLastChunk;
+        pickedCount += res.picked;
         if (!res.problem.empty()) {
             std::printf("controls-mid-stream %-34s FAIL\n    %s\n", name.c_str(), res.problem.c_str());
             ++usingFailed;
-        } else if (res.used) {
-            std::printf("controls-mid-stream %-34s ok  %zu controls\n", name.c_str(), res.used);
+        } else if (res.used || res.picked) {
+            std::printf("controls-mid-stream %-34s ok  %zu controls, %zu picks\n", name.c_str(), res.used, res.picked);
         }
     }
     std::printf("controls-mid-stream: %zu controls used mid-stream, %zu of them with more of the program still to come; "
-                "%d programs failed\n", usedCount, usedEarly, usingFailed);
+                "%zu tabs, sections and carousel slides picked mid-stream; %d programs failed\n",
+                usedCount, usedEarly, pickedCount, usingFailed);
     failed += usingFailed;
 
-    // The official interaction cases, tapped through the renderer.
-    if (argc > 1) {
+    if (std::string why = checkChatBlocks(lib); !why.empty()) {
+        std::printf("chat blocks FAIL\n    %s\n", why.c_str());
+        ++failed;
+    } else {
+        std::printf("chat blocks: FollowUpBlock taps send messages, SectionBlock follows the stream\n");
+    }
+
+    // The official interaction cases, tapped through the renderer. They come from the upstream
+    // repo, so a run without them fails.
+    if (argc < 2) {
+        std::printf("interactions: no fixtures path given (usage: test_render_stream <spec/fixtures/1.0>)\n");
+        ++failed;
+    } else {
         const auto cases = interactions::findCases(argv[1]);
         LibrarySpec fixtureLib;
         std::string err;

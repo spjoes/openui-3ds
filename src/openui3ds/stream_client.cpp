@@ -133,12 +133,9 @@ void HttpStreamClient::cancel() {
         headers_ = nullptr;
     }
     postBody_.clear();
-    sseBuf_.clear();
-    pendingTokens_.clear();
+    decoder_.reset();
     statusText_.clear();
     active_ = false;
-    sawSSE_ = false;
-    doneMarker_ = false;
 }
 
 size_t HttpStreamClient::writeCallback(char* ptr, size_t size, size_t nmemb, void* userdata) {
@@ -151,87 +148,9 @@ size_t HttpStreamClient::writeCallback(char* ptr, size_t size, size_t nmemb, voi
 }
 
 void HttpStreamClient::onChunkReceived(const char* data, size_t len) {
-    sseBuf_.append(data, len);
-
-    // SSE (`data: ...`) or raw OpenUI Lang
-    if (!sawSSE_ && sseBuf_.find("data:") != std::string::npos) {
-        sawSSE_ = true;
-    }
-
-    if (!sawSSE_) {
-        // A body starting with '{' may be a JSON error, so hold it until done; otherwise stream it raw
-        if (!sseBuf_.empty() && sseBuf_[0] != '{') {
-            pendingTokens_ += sseBuf_;
-            sseBuf_.clear();
-        }
-        return;
-    }
-
-    size_t pos = 0;
-    while (true) {
-        size_t nl = sseBuf_.find('\n', pos);
-        if (nl == std::string::npos) break;
-        std::string line = sseBuf_.substr(pos, nl - pos);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        pos = nl + 1;
-
-        if (line.rfind("data:", 0) == 0) {
-            std::string payload = line.substr(5);
-            size_t ws = 0;
-            while (ws < payload.size() && payload[ws] == ' ') ws++;
-            payload = payload.substr(ws);
-
-            if (payload == "[DONE]") {
-                doneMarker_ = true;
-                continue;
-            }
-            openui::Value doc;
-            if (openui::parseJson(payload, doc)) {
-                // Responses API events (/v1/responses, Sign in with ChatGPT)
-                const openui::Value* evType = doc.getField("type");
-                if (evType && evType->isString()) {
-                    const std::string& et = evType->strVal;
-                    if (et == "response.output_text.delta") {
-                        statusText_ = "Streaming OpenUI...";
-                        const openui::Value* delta = doc.getField("delta");
-                        if (delta && delta->isString() && !delta->strVal.empty()) {
-                            pendingTokens_ += delta->strVal;
-                        }
-                    } else if (et == "response.created" || et == "response.in_progress") {
-                        statusText_ = "Thinking...";
-                    } else if (et.find("web_search_call.in_progress") != std::string::npos ||
-                               et.find("web_search_call.searching") != std::string::npos) {
-                        statusText_ = "Searching the web...";
-                    } else if (et.find("web_search_call.completed") != std::string::npos) {
-                        statusText_ = "Reading search results...";
-                    } else if (et.find("reasoning") != std::string::npos) {
-                        statusText_ = "Reasoning...";
-                    } else if (et == "response.completed") {
-                        doneMarker_ = true;
-                    } else if (et == "error" || et == "response.failed") {
-                        const openui::Value* errObj = doc.getField("error");
-                        if (errObj && errObj->isObject()) {
-                            if (const auto* msg = errObj->getField("message"); msg && msg->isString()) {
-                                lastError_ = msg->strVal;
-                            }
-                        }
-                    }
-                }
-                // Chat Completions chunks (/v1/chat/completions: API keys, Ollama, OpenRouter)
-                const openui::Value* choices = doc.getField("choices");
-                if (choices && choices->isArray() && choices->arrVal && !choices->arrVal->empty()) {
-                    const openui::Value* delta = (*choices->arrVal)[0].getField("delta");
-                    if (delta) {
-                        const openui::Value* content = delta->getField("content");
-                        if (content && content->isString() && !content->strVal.empty()) {
-                            pendingTokens_ += content->strVal;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    sseBuf_.erase(0, pos);
+    decoder_.feed(data, len);
+    if (!decoder_.status().empty()) statusText_ = decoder_.status();
+    if (!decoder_.error().empty()) lastError_ = decoder_.error();
 }
 
 bool HttpStreamClient::startPost(const std::string& url, const std::string& jsonBody,
@@ -287,10 +206,8 @@ bool HttpStreamClient::startPost(const std::string& url, const std::string& json
 }
 
 void HttpStreamClient::flushTokensToSession(openui::Session& session) {
-    if (!pendingTokens_.empty()) {
-        session.pushChunk(pendingTokens_);
-        pendingTokens_.clear();
-    }
+    std::string text = decoder_.takeText();
+    if (!text.empty()) session.pushChunk(text);
 }
 
 void HttpStreamClient::poll(openui::Session& session) {
@@ -307,7 +224,7 @@ void HttpStreamClient::poll(openui::Session& session) {
         return;
     }
 
-    if (doneMarker_ || running == 0) {
+    if (decoder_.done() || running == 0) {
         // Turn curl failures and HTTP error statuses into lastError_
         int msgsLeft = 0;
         while (CURLMsg* msg = curl_multi_info_read(multi_, &msgsLeft)) {
@@ -321,7 +238,8 @@ void HttpStreamClient::poll(openui::Session& session) {
             if (httpCode >= 400) {
                 std::string detail;
                 openui::Value errDoc;
-                if (!sseBuf_.empty() && openui::parseJson(sseBuf_, errDoc)) {
+                const std::string& body = decoder_.heldBody();
+                if (!body.empty() && openui::parseJson(body, errDoc)) {
                     if (const auto* eo = errDoc.getField("error"); eo && eo->isObject()) {
                         if (const auto* m = eo->getField("message"); m && m->isString()) detail = m->strVal;
                     } else if (const auto* d = errDoc.getField("detail"); d && d->isString()) {
@@ -330,7 +248,7 @@ void HttpStreamClient::poll(openui::Session& session) {
                 }
 #ifndef __3DS__
                 std::fprintf(stderr, "[HTTP %ld] %s\n", httpCode,
-                             detail.empty() ? sseBuf_.c_str() : detail.c_str());
+                             detail.empty() ? body.c_str() : detail.c_str());
 #endif
                 char buf[160];
                 if (!detail.empty()) {
@@ -341,19 +259,10 @@ void HttpStreamClient::poll(openui::Session& session) {
                 lastError_ = buf;
             }
         }
-        // A plain JSON (non-streaming) completion: pull out its content
-        if (!sawSSE_ && !sseBuf_.empty() && lastError_.empty()) {
-            openui::Value doc;
-            if (openui::parseJson(sseBuf_, doc)) {
-                const openui::Value* choices = doc.getField("choices");
-                if (choices && choices->isArray() && choices->arrVal && !choices->arrVal->empty()) {
-                    const openui::Value* m = (*choices->arrVal)[0].getField("message");
-                    if (m) {
-                        const openui::Value* c = m->getField("content");
-                        if (c && c->isString()) session.pushChunk(c->strVal);
-                    }
-                }
-            }
+        // A non-streaming JSON completion, or the end of the stream
+        if (lastError_.empty()) {
+            decoder_.finish();
+            flushTokensToSession(session);
         }
         cancel();
         session.finishStream();

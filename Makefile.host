@@ -35,6 +35,7 @@ RENDER_SRCS := \
 	src/openui3ds/oauth.cpp \
 	src/openui3ds/llm_host.cpp \
 	src/openui3ds/stream_client.cpp \
+	src/openui3ds/sse_decoder.cpp \
 	src/openui3ds/normalize.cpp \
 	src/openui3ds/voice.cpp
 
@@ -45,7 +46,7 @@ CORE_OBJS := $(patsubst src/openui/%.cpp,$(BUILD)/core_%.o,$(CORE_SRCS))
 
 .PHONY: all test sim lib clean render-check render-fuzz stream-render differential deep-check
 
-all: lib test sim
+all: lib $(BUILD)/test_conformance sim
 
 $(BUILD):
 	@mkdir -p $(BUILD)
@@ -58,10 +59,11 @@ lib: $(BUILD)/libopenui.a
 $(BUILD)/libopenui.a: $(CORE_OBJS)
 	ar rcs $@ $^
 
+# Fails when FIXTURES doesn't point at the upstream spec/fixtures/1.0
 test: $(BUILD)/test_conformance
-	./$(BUILD)/test_conformance
+	./$(BUILD)/test_conformance $(FIXTURES)
 
-TEST_SRCS := src/openui3ds/normalize.cpp src/openui3ds/markdown.cpp tests/test_conformance.cpp
+TEST_SRCS := src/openui3ds/normalize.cpp src/openui3ds/markdown.cpp src/openui3ds/sse_decoder.cpp tests/test_conformance.cpp
 
 $(BUILD)/test_conformance: $(CORE_OBJS) $(TEST_SRCS) $(HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) $(TEST_SRCS) -o $@

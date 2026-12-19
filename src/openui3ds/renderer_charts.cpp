@@ -309,21 +309,29 @@ std::optional<float> Renderer::renderChartsNode(Canvas& canvas, [[maybe_unused]]
         drawChartFrame(canvas, theme_, x, y, maxW, h, title, baseDepth);
         if (nSlices == 0) return h;
 
+        // appearance: "semiCircular" draws the upper half, from 9 o'clock to 3 o'clock
+        const openui::Value* semiProp = node.getProp("semi");
+        bool semi = semiProp && semiProp->toBoolean();
         float cx = x + 48.0f;
-        float cy = y + std::max(58.0f, h * 0.5f + 4.0f);
-        float r = 34.0f;
-        float angle = -PI_F * 0.5f;
+        float cy = semi ? y + std::max(70.0f, h * 0.5f + 18.0f) : y + std::max(58.0f, h * 0.5f + 4.0f);
+        float r = semi ? 38.0f : 34.0f;
+        float angle = semi ? -PI_F : -PI_F * 0.5f;
+        float fullTurn = semi ? PI_F : 2.0f * PI_F;
         float legY = y + headH;
         for (size_t i = 0; i < nSlices; ++i) {
             double v = std::max(0.0, (*slices)[i].getPropNumber("value", 0.0));
-            float span = static_cast<float>(v / total) * 2.0f * PI_F;
+            float span = static_cast<float>(v / total) * fullTurn;
             Color col = theme_.chartColors[i % 6];
             canvas.drawPieSlice(cx, cy, r, angle, angle + span, col, cd);
             angle += span;
             drawLegendRow(canvas, theme_, x + 98.0f, legY, col, legendText(i, v), 0.38f, maxW - 114.0f, baseDepth + 0.5f);
             legY += 14.0f;
         }
-        if (variant != "pie") canvas.drawCircle(cx, cy, 13.0f, theme_.surface, cd + 0.3f);
+        if (variant != "pie") {
+            float hole = semi ? 16.0f : 13.0f;
+            if (semi) canvas.drawPieSlice(cx, cy, hole, -PI_F, 0.0f, theme_.surface, cd + 0.3f);
+            else canvas.drawCircle(cx, cy, hole, theme_.surface, cd + 0.3f);
+        }
         return h;
     }
 

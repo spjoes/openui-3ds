@@ -421,6 +421,15 @@ LibrarySpec createStandard3DSLibrary() {
         "List of rows", {req("items", PropType::Array), opt("variant"), opt("size")});
     add("ListItem", "ListItem(title: string, subtitle?: string, image?: {src: string, alt: string}, actionLabel?: string, action?: ActionExpression)",
         "List row; tappable when it has an action", {req("title"), opt("subtitle"), opt("image"), opt("actionLabel"), opt("action")});
+    add("FollowUpBlock", "FollowUpBlock(items: FollowUpItem[])",
+        "Tappable follow-up suggestions at the end of a response", {req("items", PropType::Array)});
+    add("FollowUpItem", "FollowUpItem(text: string)",
+        "One follow-up suggestion; tapping it sends text as the user's next message", {req("text")});
+    add("SectionBlock", "SectionBlock(sections: SectionItem[], isFoldable?: boolean)",
+        "Collapsible sections; the newest one opens while it streams. isFoldable=false shows flat headers instead",
+        {req("sections", PropType::Array), opt("isFoldable")});
+    add("SectionItem", "SectionItem(value: string, trigger: string, content: Component[])", "One section: id, label, content",
+        {req("value"), opt("trigger"), req("content", PropType::Array)});
     add("EntityList", "EntityList(rows: {left: string, right: string}[], size?: \"small\" | \"default\", header?: {left, right}, footer?: {left, right})",
         "Two-column name / value list", {req("rows", PropType::Array), opt("size"), opt("header"), opt("footer")});
     add("Stat", "Stat(label: string, value: string, change?: string, trend?: \"up\" | \"down\" | \"neutral\")",
@@ -494,7 +503,7 @@ LibrarySpec createStandard3DSLibrary() {
     add("RadarChart", "RadarChart(labels: string[], series: Series[])", "Compare several variables on one spider chart",
         {req("labels", PropType::Array), req("series", PropType::Array)});
     add("Series", "Series(category: string, values: number[])", "One data series", {req("category"), req("values", PropType::Array)});
-    add("PieChart", "PieChart(labels: string[], values: number[], variant?: \"pie\" | \"donut\")", "Part-to-whole",
+    add("PieChart", "PieChart(labels: string[], values: number[], variant?: \"pie\" | \"donut\", appearance?: \"circular\" | \"semiCircular\")", "Part-to-whole",
         {req("labels", PropType::Array), opt("values"), opt("variant"), opt("appearance")});
     add("RadialChart", "RadialChart(labels: string[], values: number[])", "Concentric arcs, one per value",
         {req("labels", PropType::Array), opt("values")});
@@ -518,7 +527,7 @@ LibrarySpec createStandard3DSLibrary() {
         "Text field; opens the 3DS software keyboard", {str("name", true), opt("placeholder"), opt("type"), opt("rules"), bind("value")});
     add("TextArea", "TextArea(name: string, placeholder?: string, rows?: number, rules?: {}, value?: $binding<string>)",
         "Multi-line text field", {str("name", true), opt("placeholder"), opt("rows"), opt("rules"), bind("value")});
-    add("Select", "Select(name: string, items: SelectItem[], placeholder?: string, rules?: {}, value?: $binding<string>)",
+    add("Select", "Select(name: string, items: SelectItem[], placeholder?: string, rules?: {}, value?: $binding<string>, size?: \"small\" | \"medium\" | \"large\")",
         "Option picker", {str("name", true), req("items", PropType::Array), opt("placeholder"), opt("rules"), bind("value"), opt("size")});
     add("SelectItem", "SelectItem(value: string, label: string)", "Option", {req("value"), req("label")});
     add("DatePicker", "DatePicker(name: string, mode?: \"single\" | \"range\", rules?: {}, value?: $binding<string>)",

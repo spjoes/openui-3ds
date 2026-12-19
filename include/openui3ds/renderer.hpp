@@ -123,6 +123,8 @@ public:
 
     // The tap targets drawn in the last frame, on the touchscreen in screen coordinates.
     const std::vector<InteractiveWidget>& widgets() const { return widgets_; }
+    // Open tab, open section and carousel slide the user picked, by state key
+    const std::unordered_map<std::string, std::string>& localSelections() const { return localTabState_; }
 
     // Images that failed to load from a data: URI or file (network failures aren't counted).
     std::vector<std::string> imageProblems() const { return images_.localFailures(); }

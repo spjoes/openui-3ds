@@ -71,6 +71,11 @@ std::string Renderer::resolveActiveTab(const openui::Value& tabsNode, const open
     } else if (activeProp && !activeProp->isNull()) {
         activeVal = activeProp->toDisplayString();
     }
+    if (activeVal.empty() && session.isStreaming()) {
+        // A SectionBlock opens each section as it streams in, until the user picks one
+        const openui::Value* follow = tabsNode.getProp("followStream");
+        if (follow && follow->toBoolean()) activeVal = items->back().getPropString("value");
+    }
     if (activeVal.empty()) activeVal = (*items)[0].getPropString("value");
     return activeVal;
 }

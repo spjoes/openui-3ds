@@ -6,6 +6,7 @@
 #include "openui/value.hpp"
 #include "openui3ds/markdown.hpp"
 #include "openui3ds/normalize.hpp"
+#include "openui3ds/sse_decoder.hpp"
 #include "tests/interactions.hpp"
 
 #include <algorithm>
@@ -842,14 +843,95 @@ static int runDifferential(const std::string& path, const LibrarySpec& lib, cons
     return differences == 0 ? 0 : 1;
 }
 
+// The decoder between curl and the Session. Each body is fed whole, one byte at a time and
+// in random chunks, and must give the same text every time. Returns the number of failures.
+static int testSseDecoder() {
+    using openui3ds::SseDecoder;
+    std::cout << "[Unit Tests] SSE decoder...\n";
+    const std::string program =
+        "root = Stack([title, chart])\n"
+        "title = TextContent(\"Sales \\u00e9t\u00e9 \xF0\x9F\x93\x88 \\\"Q3\\\"\")\n"
+        "chart = BarChart([\"a\", \"b\"], [Series(\"x\", [1, 2])])\n";
+    auto js = [](const std::string& t) { return openui::Value::makeString(t).toJson(); };
+    // The program split into model tokens of 1 to 7 bytes
+    std::vector<std::string> tokens;
+    for (size_t i = 0, n = 1; i < program.size(); i += n, n = n % 7 + 1) tokens.push_back(program.substr(i, n));
+
+    std::string chat = ": keep-alive\r\n\r\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n";
+    for (const auto& t : tokens) chat += "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":" + js(t) + "}}]}\r\n\r\n";
+    chat += "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+
+    std::string responses = "event: response.created\ndata: {\"type\":\"response.created\"}\n\n"
+                            "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"hmm\"}\n\n";
+    for (const auto& t : tokens) responses += "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":" + js(t) + "}\n\n";
+    responses += "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n";
+
+    // Raw OpenUI Lang whose first statement is named data, with "data:" inside a string later on
+    const std::string raw = "data = TextContent(\"data: not an event\")\nroot = Stack([data])\n";
+    const std::string plain = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":" + js(program) + "}}]}";
+    const std::string httpError = "{\"error\":{\"message\":\"Incorrect API key provided\",\"type\":\"invalid_request_error\"}}";
+    const std::string sseError = "data: {\"choices\":[{\"delta\":{\"content\":\"root = \"}}]}\n\n"
+                                 "data: {\"type\":\"error\",\"code\":\"rate_limit\",\"message\":\"Rate limit reached\"}\n\n";
+    const std::string noFinalNewline = "data: {\"choices\":[{\"delta\":{\"content\":\"root = Text(\\\"hi\\\")\"}}]}";
+
+    struct Case {
+        const char* name;
+        std::string body;
+        std::string text;   // decoded text
+        bool sse, done;
+        std::string error;  // decoder error, or the held body for an HTTP error
+    };
+    const std::vector<Case> cases = {
+        {"chat completions", chat, program, true, true, ""},
+        {"responses api", responses, program, true, true, ""},
+        {"raw OpenUI Lang", raw, raw, false, false, ""},
+        {"non-streaming JSON", plain, program, false, false, ""},
+        {"HTTP error body", httpError, "", false, false, httpError},
+        {"error event", sseError, "root = ", true, false, "Rate limit reached"},
+        {"last event without a newline", noFinalNewline, "root = Text(\"hi\")", true, false, ""},
+        {"two-byte raw body", "ro", "ro", false, false, ""},
+    };
+
+    std::mt19937 rng(7);
+    int failures = 0;
+    for (const auto& c : cases) {
+        for (int split = 0; split < 3; ++split) {
+            SseDecoder d;
+            std::string got;
+            if (split == 0) {
+                d.feed(c.body);
+            } else {
+                for (size_t i = 0, n; i < c.body.size(); i += n) {
+                    n = split == 1 ? 1 : 1 + rng() % 40;
+                    d.feed(c.body.substr(i, n));
+                    got += d.takeText();
+                }
+            }
+            d.finish();
+            got += d.takeText();
+            const std::string& err = c.name == std::string("HTTP error body") ? d.heldBody() : d.error();
+            if (got != c.text || d.isSse() != c.sse || d.done() != c.done || err != c.error) {
+                std::cout << "  FAIL " << c.name << " (" << (split == 0 ? "whole" : split == 1 ? "1 byte at a time" : "random chunks")
+                          << "): got " << openui::Value::makeString(got).toJson() << ", sse " << d.isSse()
+                          << ", done " << d.done() << ", error " << openui::Value::makeString(err).toJson() << "\n";
+                ++failures;
+            }
+        }
+    }
+    if (!failures) std::cout << "[Unit Tests] SSE decoder: " << cases.size() << " bodies, each whole, 1 byte at a time and in random chunks: PASSED\n";
+    return failures;
+}
+
 int main(int argc, char** argv) {
     runUnitTests();
     runNormalizeTests();
     testMarkdown();
+    if (testSseDecoder()) return 1;
 
     if (argc < 2) {
-        std::cout << "Pass path to spec/fixtures/1.0 to run official conformance suite.\n";
-        return 0;
+        std::cerr << "usage: test_conformance <path to spec/fixtures/1.0>\n"
+                     "The conformance cases come from the upstream repo, so a run without them fails.\n";
+        return 2;
     }
 
     fs::path fixturesRoot(argv[1]);

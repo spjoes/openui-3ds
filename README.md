@@ -23,7 +23,7 @@ This section maps the repo to the Renderer criteria and shows how to check each 
   - editing `statements`
   - a serialize-and-reparse check for the `*-roundtrip-*` cases
   - for level 2: host events, final state and tool calls
-- All 90 components render natively. That includes every component in the official `openuiLibrary`, registered with the official signatures, so the standard system prompt works unchanged.
+- All 94 components render natively. That includes every component in the official `openuiLibrary` and in the chat library, `openuiChatLibrary`. They're registered with the official signatures, so the standard system prompts work unchanged.
 - It supports the whole language:
   - all 14 `@` built-ins
   - `$state` and two-way `$binding`s
@@ -34,12 +34,14 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 ### Streaming
 
 - The streaming parser closes unfinished brackets and strings as tokens arrive, so the renderer draws the UI on every frame mid-stream. The parser re-parses only the statement that changed.
-- A render test checks that streaming doesn't change the final screen. It streams every demo, every example and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 24,633 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
+- A render test checks that streaming doesn't change the final screen. It streams every demo, every example and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 25,137 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
 - The same test uses form controls while the stream is still arriving. It types into each `Input` and taps each `Switch`, `Select`, `Slider` and radio button in the first frame it can be tapped. All 19 controls are used with more of the program still to come, and each keeps its value to the end of the stream.
+- The test also picks a tab, a section and a carousel slide in the first frame each one appears. These selections are the renderer's own state, not `$state`. All 8 picks still hold when the stream ends.
 - A widget can be tapped once its statement is complete. Until then a `$binding` might be only part of its name, such as `$na` for `$name`, so typed text would go to the wrong variable.
 - Section 4 of the spec says streaming must give the same result as parsing. The conformance runner tests that on every case:
   - the streaming cases are also checked as a single batch parse
   - every other case is streamed one character at a time, with each partial frame evaluated, and must end with the same result
+- `SseDecoder` turns the HTTP response into OpenUI Lang. It reads Chat Completions SSE, Responses API events, a non-streaming JSON completion, and a raw OpenUI Lang body. A unit test feeds it 8 bodies whole, 1 byte at a time and in random chunks. Each must decode to the same text every time.
 - The 3DS streams over its own Wi-Fi, with HTTPS straight to the model's API: OpenAI, ChatGPT sign-in, OpenRouter, Groq, Gemini or Ollama. There's no relay server. Patches update a UI that's already on screen.
 - Images download without blocking, through curl's multi interface, and decode one per frame, so the page keeps streaming while they load.
 
@@ -54,7 +56,7 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 - CI runs these steps on every push:
   - builds the `.3dsx` with devkitARM
   - runs the unit and conformance suites, then runs them again under ASan and UBSan
-  - renders every demo, every example and all 90 components headless
+  - renders every demo, every example and all 94 components headless
   - runs the render test and the differential test above
   - fuzzes the pipeline with thousands of malformed programs. Each one goes through parsing, evaluation, edits and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
   - feeds the pipeline 13 deeply nested programs, from 5,000 nested brackets to a 50,000-term sum.
@@ -67,7 +69,7 @@ Run these commands to make the same checks yourself:
 
 ```sh
 git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec  # on Windows add -c core.autocrlf=false
-make -f Makefile.host all && ./build/test_conformance /tmp/openui-spec/spec/fixtures/1.0
+make -f Makefile.host all test FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host render-check
 make -f Makefile.host stream-render FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host render-fuzz FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
@@ -75,12 +77,14 @@ make -f Makefile.host deep-check FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host differential FIXTURES=/tmp/openui-spec/spec/fixtures/1.0  # needs Node. The list matches the fixtures at b8aa798
 ```
 
+The tests fail if `FIXTURES` doesn't point at the upstream fixtures, so a missing checkout can't pass as a green run.
+
 ## How the code is organized
 
 | Part | What it does |
 | --- | --- |
 | `libopenui`<br>`include/openui/`, `src/openui/` | The platform-independent language core: lexer, streaming parser (`autoClose`, statement caching, `mergeStatements`) and evaluator (all 14 `@` built-ins, ECMA-262 coercion, `$state`, forms and validation, `Query` and `Mutation`, error recovery). |
-| `libopenui3ds`<br>`include/openui3ds/`, `src/openui3ds/` | Layout and rendering for the 90 components. It targets Citro2D and Citro3D on the 3DS (`#ifdef __3DS__`) and an SDL2 dual-screen simulator on macOS and Linux. |
+| `libopenui3ds`<br>`include/openui3ds/`, `src/openui3ds/` | Layout and rendering for the 94 components. It targets Citro2D and Citro3D on the 3DS (`#ifdef __3DS__`) and an SDL2 dual-screen simulator on macOS and Linux. |
 | `app/` | The homebrew app: 7 built-in offline demos, a first-run setup wizard, voice prompts, streaming playback and direct HTTPS streaming from the model. |
 | `web/` | The browser demo, published to GitHub Pages by CI. |
 
@@ -100,6 +104,7 @@ Inside `src/openui3ds/`, the renderer is split by component family:
 | `image_cache.cpp` | Image downloads and decoding |
 | `markdown.cpp` | The Markdown parser |
 | `normalize.cpp` | Maps official component names onto native widgets |
+| `sse_decoder.cpp` | Reads the model's HTTP response into OpenUI Lang as it arrives |
 
 ## Components
 
@@ -117,9 +122,9 @@ b = Button("Ship it")
 There are more samples in [`examples/`](examples/). The simulator loads them as extra demos after the built-in ones. On a 3DS, copy them to `sdmc:/3ds/openui3ds/examples/`.
 
 <details>
-<summary>All 90 components</summary>
+<summary>All 94 components</summary>
 
-`Stack`, `Row`, `Card`, `CardHeader`, `InlineHeader`, `Header`, `Separator`, `Tabs`, `TabItem`, `Accordion`, `AccordionItem`, `Steps`, `StepsItem`, `Carousel`, `Modal`, `DualScreen`, `Text`, `BoldText`, `TextContent`, `MarkDownRenderer`, `Label`, `Callout`, `TextCallout`, `CodeBlock`, `Image`, `ImageBlock`, `ImageGallery`, `ImageText`, `ImageTextLarge`, `Icon`, `IconText`, `Tag`, `TagBlock`, `ListBlock`, `ListItem`, `EntityList`, `Stat`, `Metric`, `MetricIndicatorInline`, `MetricIndicatorWithStrikethrough`, `ProgressBar`, `SnippetCardBlock`, `SnippetCardItem`, `OverviewCardBlock`, `OverviewCardItem`, `ContextCardBlock`, `ContextCardItem`, `CompositeCardBlock`, `CompositeCardItem`, `VisualCardBlock`, `VisualCardItem`, `Table`, `Col`, `EditableTable`, `Chart`, `BarChart`, `HorizontalBarChart`, `LineChart`, `AreaChart`, `RadarChart`, `Series`, `PieChart`, `RadialChart`, `SingleStackedBarChart`, `Slice`, `ScatterChart`, `ScatterSeries`, `Point`, `Form`, `FormControl`, `Input`, `TextArea`, `DatePicker`, `Select`, `SelectItem`, `Slider`, `Switch`, `SwitchGroup`, `SwitchItem`, `CheckBoxGroup`, `CheckBoxItem`, `RadioGroup`, `RadioItem`, `Chips`, `ChipItem`, `OptionCards`, `OptionCard`, `Button`, `Buttons`, `IconButton`
+`Stack`, `Row`, `Card`, `CardHeader`, `InlineHeader`, `Header`, `Separator`, `Tabs`, `TabItem`, `Accordion`, `AccordionItem`, `SectionBlock`, `SectionItem`, `Steps`, `StepsItem`, `Carousel`, `Modal`, `DualScreen`, `Text`, `BoldText`, `TextContent`, `MarkDownRenderer`, `Label`, `Callout`, `TextCallout`, `CodeBlock`, `Image`, `ImageBlock`, `ImageGallery`, `ImageText`, `ImageTextLarge`, `Icon`, `IconText`, `Tag`, `TagBlock`, `ListBlock`, `ListItem`, `FollowUpBlock`, `FollowUpItem`, `EntityList`, `Stat`, `Metric`, `MetricIndicatorInline`, `MetricIndicatorWithStrikethrough`, `ProgressBar`, `SnippetCardBlock`, `SnippetCardItem`, `OverviewCardBlock`, `OverviewCardItem`, `ContextCardBlock`, `ContextCardItem`, `CompositeCardBlock`, `CompositeCardItem`, `VisualCardBlock`, `VisualCardItem`, `Table`, `Col`, `EditableTable`, `Chart`, `BarChart`, `HorizontalBarChart`, `LineChart`, `AreaChart`, `RadarChart`, `Series`, `PieChart`, `RadialChart`, `SingleStackedBarChart`, `Slice`, `ScatterChart`, `ScatterSeries`, `Point`, `Form`, `FormControl`, `Input`, `TextArea`, `DatePicker`, `Select`, `SelectItem`, `Slider`, `Switch`, `SwitchGroup`, `SwitchItem`, `CheckBoxGroup`, `CheckBoxItem`, `RadioGroup`, `RadioItem`, `Chips`, `ChipItem`, `OptionCards`, `OptionCard`, `Button`, `Buttons`, `IconButton`
 
 </details>
 
@@ -131,6 +136,8 @@ Every component has a native renderer. These work differently on two small scree
 | `TextContent`, `MarkDownRenderer`, `Callout` | Markdown: headings, bullet and numbered lists, quotes, fenced code, tables, rules, and inline bold, italics, strikethrough, code and links. Links also become buttons on the touchscreen that show a QR code. |
 | `Modal` | Dims the page and shows a dialog in front of it, on the top screen in 3D and on the touchscreen with its controls. X or B closes it. |
 | `Carousel` | One slide at a time on the top screen, with arrows and position dots on the touchscreen. |
+| `SectionBlock` | Section headers on the touchscreen and the open section on the top screen. While the response streams, the newest section opens. When the stream ends, the first one opens, unless the user picked one. `isFoldable: false` shows every section under a flat header. |
+| `FollowUpBlock` | Rows on the touchscreen. Tapping one sends its text as the next user message. |
 | `DatePicker` | A field that opens a month calendar on the touchscreen while the top screen shows the selection. `range` mode stores `{from, to}`. |
 | `Icon`, `IconText`, `IconButton` | The 3DS has no lucide font. About 110 keywords from common lucide names, plus the `category` fallbacks, map onto 54 vector glyphs drawn with lines, circles and triangles. A keyword can appear anywhere in the name, so `circle-check` and `badge-check` both work. Other names show their first letter in a ring. |
 | `SnippetCardBlock`, `OverviewCardBlock`, `ContextCardBlock`, `CompositeCardBlock`, `VisualCardBlock` | Cards in rows of equal height on the top screen: two per row, or three for overview cards. `layout: "carousel"` pages through them like `Carousel`. With an `action`, each card becomes a row on the touchscreen that sends the official `Selected item: {...}` context when tapped. A composite card's footer `Button` moves there too. |

@@ -333,7 +333,9 @@ Value pie(const Value& n, const std::string& stmt, const std::string& forcedVari
         if (title.empty()) title = variant;
         variant.clear();
     }
-    return make("PieChart", stmt, {{"slices", slices}, {"title", s(title)}, {"variant", s(variant)}});
+    bool semi = forcedVariant.empty() && str(n, "appearance") == "semiCircular";
+    return make("PieChart", stmt, {{"slices", slices}, {"title", s(title)}, {"variant", s(variant)},
+                                   {"semi", semi ? Value::makeBool(true) : Value::makeNull()}});
 }
 
 Value transform(const Value& n) {
@@ -424,7 +426,57 @@ Value transform(const Value& n) {
     if (t == "Accordion") {
         return make("Accordion", stmt, {{"items", copyOrNull(prop(n, "items"))}});
     }
-    if (t == "TabItem" || t == "AccordionItem") {
+    if (t == "SectionBlock") {
+        // Children are already normalized, so each SectionItem arrives as a TabItem
+        const Value* sections = prop(n, "sections");
+        const Value* foldable = prop(n, "isFoldable");
+        if (!foldable || foldable->isNull() || foldable->toBoolean()) {
+            // An Accordion that opens the newest section while the response streams
+            return make("Accordion", stmt, {{"items", copyOrNull(sections)},
+                                            {"followStream", Value::makeBool(true)}});
+        }
+        // isFoldable=false: every section shown, each under a flat header
+        Array kids;
+        if (isArr(sections)) {
+            size_t i = 0;
+            for (const auto& sec : *sections->arrVal) {
+                if (!sec.isComponent()) continue;
+                kids.push_back(make("CardHeader", stmt + "#s" + std::to_string(i++),
+                                    {{"title", s(sec.getPropString("label", sec.getPropString("value")))}}));
+                if (const openui::Array* content = sec.getPropArray("content")) {
+                    for (const auto& ch : *content) kids.push_back(ch);
+                }
+            }
+        }
+        return make("Stack", stmt, {{"children", Value::makeArray(std::move(kids))}});
+    }
+    if (t == "FollowUpBlock") {
+        Array items;
+        if (const Value* list = prop(n, "items"); isArr(list)) {
+            size_t i = 0;
+            for (const auto& item : *list->arrVal) {
+                if (item.isComponent()) {
+                    items.push_back(item);
+                } else if (!item.isNull()) { // a bare string is read as FollowUpItem(text)
+                    std::string text = item.toDisplayString();
+                    openui::ActionList act;
+                    act.actions.push_back({"ToAssistant", {s(text)}});
+                    items.push_back(make("ListItem", stmt + "#f" + std::to_string(i),
+                                         {{"title", s(text)}, {"action", Value::makeAction(std::move(act))}}));
+                }
+                ++i;
+            }
+        }
+        return make("ListBlock", stmt, {{"items", Value::makeArray(std::move(items))}});
+    }
+    if (t == "FollowUpItem") {
+        // Tapping it sends its text as the user's next message, like @ToAssistant(text)
+        std::string text = str(n, "text");
+        openui::ActionList act;
+        act.actions.push_back({"ToAssistant", {s(text)}});
+        return make("ListItem", stmt, {{"title", s(text)}, {"action", Value::makeAction(std::move(act))}});
+    }
+    if (t == "TabItem" || t == "AccordionItem" || t == "SectionItem") {
         std::string label = str(n, "trigger");
         if (label.empty()) label = str(n, "label");
         return make("TabItem", stmt, {{"value", copyOrNull(prop(n, "value"))},
