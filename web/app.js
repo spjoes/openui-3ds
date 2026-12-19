@@ -118,7 +118,6 @@ function initAudio() {
 const topCanvas = Object.assign(document.createElement('canvas'), { width: TOP.w, height: TOP.h });
 const bottomCanvas = Object.assign(document.createElement('canvas'), { width: BOTTOM.w, height: BOTTOM.h });
 const topCtx = topCanvas.getContext('2d');
-const bottomCtx = bottomCanvas.getContext('2d');
 let mode3d = 'anaglyph';
 let depth = 0;          // 3D slider, 0..1
 let lastFrame = -1;
@@ -155,9 +154,6 @@ function drawBootScreen(now) {
     if (x1 > x0) c.fillRect(x0, 385, x1 - x0, 8);
   }
   c.restore();
-  bottomCtx.globalCompositeOperation = 'source-over';
-  bottomCtx.fillStyle = '#05070b';
-  bottomCtx.fillRect(0, 0, BOTTOM.w, BOTTOM.h);
 }
 
 function wrap(c, text, x, y, maxW, lh) {
@@ -330,7 +326,7 @@ function screenTexture(canvas) {
   return t;
 }
 const topTex = screenTexture(topCanvas);         // the boot screen, until the first frame
-const bottomTex = screenTexture(bottomCanvas);
+const bottomTex = screenTexture(bottomCanvas);    // blank: the touch screen stays dark until then
 // The emulator's whole stereo frame, uploaded once per emulated frame. Each screen's shader
 // crops its own part, and the top screen mixes the two eyes for red/cyan glasses.
 const frameTex = screenTexture($('screen'));
@@ -514,7 +510,6 @@ async function powerOn() {
   startAudio();
   await loaded;
   openStart = performance.now();
-  bootEmulator();
 }
 $('power-on').addEventListener('click', powerOn);
 
@@ -531,7 +526,9 @@ function animateOpening(now) {
   if (powerLed && t > 0.35) {
     powerLed.traverse((o) => { if (o.isMesh) { o.material.emissive.copy(o.userData.on); o.material.emissiveIntensity = o.userData.onIntensity; } });
   }
-  if (t >= 1) { openStart = 0; controls.enabled = true; }
+  // Start the emulator once the lid is open: its start-up can stall the page's WebGL for a
+  // moment (Firefox compiles the emulated GPU's shaders in the same GPU process).
+  if (t >= 1) { openStart = 0; controls.enabled = true; bootEmulator(); }
 }
 
 // ---------------------------------------------------------------- pointer on the model
@@ -719,7 +716,6 @@ function frame(now) {
   } else if (opened) {
     drawBootScreen(now);
     topTex.needsUpdate = true;
-    bottomTex.needsUpdate = true;
   }
 
   if (!openStart && controls.enabled) controls.update();
