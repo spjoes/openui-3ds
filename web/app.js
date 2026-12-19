@@ -81,6 +81,7 @@ async function bootEmulator() {
   worker = new Worker('./gaemboy3ds-worker.js', { type: 'module' });
   worker.onerror = (e) => bootMessage(`The emulator stopped: ${e.message || 'unknown error'}`, true);
   worker.onmessage = ({ data }) => {
+    if (data.type === 'logs') for (const line of data.lines) console.log('[emulator]', line);
     if (data.type === 'error') bootMessage(`The emulator failed to start: ${data.message.split('\n')[0]}`, true);
     if (data.type !== 'ready') return;
     if (data.stateSize !== STATE_SIZE) { bootMessage('Emulator build mismatch.', true); return; }
@@ -132,7 +133,7 @@ function drawBootScreen(now) {
   g.addColorStop(0, '#132033');
   g.addColorStop(1, '#05070b');
   c.fillStyle = g;
-  c.fillRect(0, 0, TOP.w, TOP.h);
+  c.fillRect(0, 0, 1200, 720);
   c.textAlign = 'center';
   c.fillStyle = '#e8ecf4';
   c.font = '700 84px ui-sans-serif, -apple-system, "Segoe UI", sans-serif';
