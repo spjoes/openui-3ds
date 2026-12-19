@@ -70,6 +70,32 @@ jobs:
             openui3ds.smdh
             openui3ds.elf
 
+  sim-linux:
+    # A prebuilt desktop simulator for the release. 22.04 links an older glibc, so the
+    # binary runs on more distributions. The examples sit next to it, where it looks for them.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install SDL2 and libcurl
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcurl4-openssl-dev
+      - name: Build and package the simulator
+        run: |
+          make -f Makefile.host CXX=g++ sim
+          mkdir -p dist/openui3ds-sim
+          cp build/openui3ds_sim dist/openui3ds-sim/
+          cp -r examples dist/openui3ds-sim/
+          tar -czf dist/openui3ds-sim-linux-x86_64.tar.gz -C dist openui3ds-sim
+      - name: Run the packaged simulator
+        run: |
+          mkdir /tmp/simcheck && tar -xzf dist/openui3ds-sim-linux-x86_64.tar.gz -C /tmp/simcheck
+          cd /tmp/simcheck/openui3ds-sim
+          SDL_VIDEODRIVER=dummy ./openui3ds_sim --demo 1 --screenshot shot.bmp
+          test -s shot.bmp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openui3ds-sim-linux
+          path: dist/openui3ds-sim-linux-x86_64.tar.gz
+
   web-demo:
     # Publishes web/ (the .3dsx running in Azahar compiled to WebAssembly) to GitHub Pages.
     # Only from main: a tag points at a commit main has already published.
@@ -113,7 +139,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test-openui-core, build-3dsx]
+    needs: [test-openui-core, build-3dsx, sim-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -123,6 +149,10 @@ jobs:
         with:
           name: openui3ds-homebrew
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: openui3ds-sim-linux
+          path: dist
       - name: Package examples for the SD card
         run: zip -r dist/openui3ds-examples.zip examples
       - name: Publish GitHub release
@@ -130,7 +160,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            dist/openui3ds.3dsx dist/openui3ds-examples.zip \
+            dist/openui3ds.3dsx dist/openui3ds-examples.zip dist/openui3ds-sim-linux-x86_64.tar.gz \
             --title "OpenUI 3DS $GITHUB_REF_NAME" \
             --generate-notes \
-            --notes "Copy openui3ds.3dsx to /3ds/openui3ds/ on your SD card and open it from the Homebrew Launcher, or load it in Azahar. To add the sample .oui files, unzip openui3ds-examples.zip into /3ds/openui3ds/ so they end up in /3ds/openui3ds/examples/."
+            --notes "Copy openui3ds.3dsx to /3ds/openui3ds/ on your SD card and open it from the Homebrew Launcher, or load it in Azahar. To add the sample .oui files, unzip openui3ds-examples.zip into /3ds/openui3ds/ so they end up in /3ds/openui3ds/examples/. To run the desktop simulator on Linux instead, unpack openui3ds-sim-linux-x86_64.tar.gz and run ./openui3ds_sim inside openui3ds-sim/. It needs SDL2 and libcurl: sudo apt install libsdl2-2.0-0 curl."

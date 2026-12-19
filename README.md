@@ -14,6 +14,25 @@ Built for the [Burn the Chat](https://www.burnthechat.com/) Renderer track.
 
 This section maps the repo to the Renderer criteria and shows how to check each claim. The quickest check is the [browser demo](https://spjoes.github.io/openui-3ds/). It runs the same `.3dsx` as the release, built by CI from this commit, with nothing to install. Its source is in [`web/`](web).
 
+Each claim below has a command that checks it. Clone the official fixtures first:
+
+```sh
+git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
+F=/tmp/openui-spec/spec/fixtures/1.0
+```
+
+| Claim | Command |
+|---|---|
+| All 59 conformance cases pass at level 1, and all 12 interaction cases pass at level 2. | `make -f Makefile.host all test FIXTURES=$F` |
+| The 12 interaction cases also pass when the test taps the widgets the renderer drew. | `make -f Makefile.host stream-render FIXTURES=$F` |
+| Streaming doesn't change the result. After 25,137 streamed frames, the last frame of each program matches its one-shot render, draw call for draw call. | `make -f Makefile.host stream-render FIXTURES=$F` |
+| 19 form controls used mid-stream keep their values to the end. 8 tabs, sections and carousel slides picked mid-stream stay picked. | `make -f Makefile.host stream-render FIXTURES=$F` |
+| Every complete program gives the same result as the official `lang-core`, in any chunking. The 2,108 cut-off or mutated programs that differ are listed by cause. | `make -f Makefile.host differential FIXTURES=$F` (needs Node) |
+| All 94 components render, including the chat library. | `make -f Makefile.host render-check` |
+| Programs nested up to 50,000 levels deep don't crash. `lang-core` overflows its stack on several of them. | `make -f Makefile.host test deep-check FIXTURES=$F` |
+
+On Linux you can also run the simulator without building it. Download `openui3ds-sim-linux-x86_64.tar.gz` from the [latest release](https://github.com/spjoes/openui-3ds/releases/latest), unpack it, and run `./openui3ds_sim` in the `openui3ds-sim` folder. It needs SDL2 and libcurl: `sudo apt install libsdl2-2.0-0 curl`.
+
 ### Spec coverage
 
 - All 59 official OpenUI 1.0 conformance cases pass at level 1, and all 12 interaction cases pass at level 2. `tests/test_conformance.cpp` runs them against the upstream `spec/fixtures/1.0` on every push.
@@ -194,10 +213,7 @@ The simulator runs on macOS and Linux and needs `clang++` or `g++`, `SDL2`, and 
 ```bash
 make -f Makefile.host all
 
-# Unit tests
-./build/test_conformance
-
-# Official OpenUI 1.0 conformance fixtures (59/59 at level 1, 12/12 at level 2)
+# Unit tests, then the official OpenUI 1.0 conformance fixtures (59/59 at level 1, 12/12 at level 2)
 git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
 ./build/test_conformance /tmp/openui-spec/spec/fixtures/1.0
 
