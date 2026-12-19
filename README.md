@@ -16,14 +16,14 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 
 ### Spec coverage
 
-- All 59 official OpenUI 1.0 conformance cases pass at level 1, and all 12 interaction cases pass at level 2. They run against the upstream `spec/fixtures/1.0` on every push (`tests/test_conformance.cpp`).
+- All 59 official OpenUI 1.0 conformance cases pass at level 1, and all 12 interaction cases pass at level 2. `tests/test_conformance.cpp` runs them against the upstream `spec/fixtures/1.0` on every push.
 - The runner applies every rule in the fixtures README:
-  - `root`, `errors` (compared as a multiset), `errorObjects`, `unresolved`, `orphans`, `incomplete` and the exact `state`
+  - `root`, `errors` as a multiset, `errorObjects`, `unresolved`, `orphans`, `incomplete` and the exact `state`
   - editing `statements`
   - a serialize-and-reparse check for the `*-roundtrip-*` cases
   - for level 2: host events, final state and tool calls
 - All 90 components render natively. That includes every component in the official `openuiLibrary`, registered with the official signatures, so the standard system prompt works unchanged.
-- The whole language is supported:
+- It supports the whole language:
   - all 14 `@` built-ins
   - `$state` and two-way `$binding`s
   - forms with all 9 validation rules
@@ -33,8 +33,8 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 ### Streaming
 
 - The streaming parser closes unfinished brackets and strings as tokens arrive, so the UI is drawn on every frame mid-stream. Only the statement that changed is parsed again.
-- Streaming never changes what ends up on screen. `make -f Makefile.host stream-render` streams every demo, every example and the all-components page through the real renderer, one byte at a time and again in random chunks, drawing a full frame after each chunk (24,633 frames). When the stream ends, the frame must equal a one-shot render of the same program, draw call for draw call, on both screens. CI runs it on every push.
-- Section 4 of the spec says streaming must give the same result as parsing. That is tested on every case:
+- A render test checks that streaming doesn't change the final screen. It streams every demo, every example and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 24,633 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
+- Section 4 of the spec says streaming must give the same result as parsing. The conformance runner tests that on every case:
   - the streaming cases are also checked as a single batch parse
   - every other case is streamed one character at a time, with each partial frame evaluated, and must end with the same result
 - The 3DS streams over its own Wi-Fi, with HTTPS straight to the model's API: OpenAI, ChatGPT sign-in, OpenRouter, Groq, Gemini or Ollama. There's no relay server, and patches update a UI that's already on screen.
@@ -43,14 +43,17 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 ### Code quality
 
 - `libopenui` is platform-independent C++17. The 3DS renderer is split by component family, and one codebase builds both the `.3dsx` and an SDL2 desktop simulator.
-- A differential test checks `libopenui` against the official `@openuidev/lang-core` (`make -f Makefile.host differential`). Both run 14,746 programs generated from the fixtures: every prefix of every program, random chunkings and mutations. 12,367 agree, including every official program and all 290 random-chunk streams. The other 2,379 are cut-off or mutated programs, listed with their causes in [`tools/differential/known-differences.txt`](tools/differential/known-differences.txt). In the largest groups, `libopenui` follows the spec text where lang-core doesn't. CI fails on any difference not in that list.
+- A differential test compares `libopenui` with the official parser, `@openuidev/lang-core`. Both parse 14,746 programs generated from the fixtures: every prefix of every program, random chunk splits, and mutations.
+  - 12,367 agree, including all 58 official programs and all 290 random chunk splits.
+  - The other 2,379 are cut-off or mutated programs. [`tools/differential/known-differences.txt`](tools/differential/known-differences.txt) lists them, grouped by cause.
+  - In 1,455 of them, `libopenui` follows the spec text where lang-core doesn't. The file quotes the spec section for each of those groups.
+  - CI fails on any difference that isn't in the file.
 - CI on every push:
   - builds the `.3dsx` with devkitARM
   - runs the unit and conformance suites, then runs them again under ASan and UBSan
-  - renders every demo, every example and all 90 components headless (`make -f Makefile.host render-check`)
-  - streams them through the renderer and compares the final frame with a one-shot render (`make -f Makefile.host stream-render`)
-  - runs the differential test against lang-core (`make -f Makefile.host differential`)
-  - fuzzes the pipeline: thousands of malformed programs (cut short, spliced, with stray tokens and bad UTF-8) go through parsing, evaluation, edits and rendering. Section 10 of the spec says generated content must never crash the host (`make -f Makefile.host render-fuzz`).
+  - renders every demo, every example and all 90 components headless
+  - runs the render test and the differential test above
+  - fuzzes the pipeline with thousands of malformed programs, which go through parsing, evaluation, edits and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
 - The build has no compiler warnings.
 - Per-frame caches keep layout and text measurement cheap on the 3DS's 268 MHz CPU.
 
@@ -93,7 +96,7 @@ Inside `src/openui3ds/`, the renderer is split by component family:
 
 ## Components
 
-Output written for OpenUI's React library renders here unchanged. The parser registers the official signatures, such as `Stat`, `TextContent`, `HorizontalBarChart`, `Accordion`, `Modal`, `RadioGroup`, `DatePicker` and `ImageBlock`. A normalization pass (`src/openui3ds/normalize.cpp`) maps each one onto a native 3DS widget. The forms from the framework examples (`Row`, `Card(title, children, description)`, `Chart(type, labels, series)`) and the older 3DS argument orders still work.
+Output written for OpenUI's React library renders here unchanged. The parser registers the official signatures, such as `Stat`, `TextContent`, `HorizontalBarChart`, `Accordion`, `Modal`, `RadioGroup`, `DatePicker` and `ImageBlock`. A normalization pass in `src/openui3ds/normalize.cpp` maps each one onto a native 3DS widget. The forms from the framework examples still work, such as `Row`, `Card(title, children, description)` and `Chart(type, labels, series)`. So do the older 3DS argument orders.
 
 The contest sample renders as-is:
 
@@ -208,9 +211,9 @@ make -f Makefile.host render-check
 
 On first launch, a setup wizard walks you through connecting a model and, optionally, a Groq key for voice. Press SELECT to open it again at any time.
 
-### Sign in with ChatGPT (no API key)
+### Sign in with ChatGPT
 
-Tap **Sign In** on the bottom dock. The 3DS starts an OAuth 2.0 PKCE (`S256`) sign-in, listens once for the callback on port `1455`, and shows a QR code on the top screen. On macOS the simulator opens your browser instead.
+This needs no API key. Tap **Sign In** on the bottom dock. The 3DS starts an OAuth 2.0 PKCE (`S256`) sign-in, listens once for the callback on port `1455`, and shows a QR code on the top screen. On macOS the simulator opens your browser instead.
 
 Scan the code with your phone and approve. The 3DS then saves the access and refresh tokens to `sdmc:/3ds/openui3ds/config.json` (or `openui3ds_config.json` on desktop).
 
@@ -230,7 +233,7 @@ Create `sdmc:/3ds/openui3ds/config.json` (or `openui3ds_config.json` on desktop)
 
 Any OpenAI-compatible endpoint works: OpenAI, OpenRouter, Groq, Gemini's OpenAI endpoint, or `http://<lan-ip>:11434/v1/chat/completions` for Ollama. If you enter a key starting with `sk-or-` or `gsk_` in the wizard, it switches the endpoint to OpenRouter or Groq for you.
 
-### Voice (optional)
+### Voice input
 
 Create a free key at [console.groq.com/keys](https://console.groq.com/keys). The wizard shows a QR code for that page. Enter the key in step 3 of setup, or add `"sttApiKey": "gsk_..."` to the config file. On desktop, the simulator uses your default microphone through SDL2.
 
