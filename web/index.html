@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>OpenUI 3DS · live in your browser</title>
+<title>OpenUI 3DS in your browser</title>
 <meta name="description" content="The real OpenUI 3DS homebrew, running in an emulated Nintendo 3DS in your browser.">
 <meta name="theme-color" content="#2f7ad9">
 <link rel="stylesheet" href="style.css">
@@ -36,7 +36,6 @@
 </header>
 
 <aside class="story">
-  <p class="eyebrow"><span class="live-dot"></span><span id="status-text"></span></p>
   <h1>OpenUI 3DS,<br>running on a 3DS.</h1>
   <p>The same <code>openui3ds.3dsx</code> you would copy to an SD card, running in the
      <a href="https://github.com/azahar-emu/azahar">Azahar</a> emulator compiled to WebAssembly.</p>
@@ -44,10 +43,7 @@
 
 <main class="stage" id="stage">
   <canvas id="gl" aria-label="The handheld, running OpenUI 3DS. Drag to look around."></canvas>
-  <button class="power-on" id="power-on">
-    <span class="power-icon"></span>
-    <span>Open it up</span>
-  </button>
+  <button class="power-on" id="power-on">Open it up</button>
 </main>
 
 <aside class="controls">
@@ -58,14 +54,13 @@
       <button data-mode="anaglyph">Red/cyan glasses</button>
     </div>
   </div>
-  <h2>Try this</h2>
   <ul class="tips">
     <li><kbd data-key="l">L</kbd><kbd data-key="r">R</kbd> switch demos</li>
     <li><kbd data-key="x">X</kbd> replay the stream as it arrives</li>
     <li><kbd data-key="y">Y</kbd> show the OpenUI source and <code>$state</code></li>
-    <li><kbd>Click</kbd> the bottom screen: it is a touch screen</li>
-    <li><kbd>Drag</kbd> anywhere else to look around the handheld</li>
-    <li><kbd>Scroll</kbd> over the top screen, or drag the Circle Pad, to scroll</li>
+    <li>Click the bottom screen to touch it</li>
+    <li>Drag anywhere else to turn the handheld</li>
+    <li>Scroll over the top screen, or drag the Circle Pad, to scroll</li>
     <li><kbd data-key="3d" id="depth-toggle" class="clickable">3D</kbd> push the 3D slider up for stereoscopic depth</li>
   </ul>
   <p class="keys">Keyboard: <b>A B X Y L R</b>, arrows for the D-pad, <b>Enter</b> for START,

@@ -5,7 +5,7 @@
   --accent: #7dd3fc;
   --panel: #0a2a6b8c;
   --line: #ffffff1f;
-  --font: ui-sans-serif, -apple-system, "Segoe UI", Inter, Roboto, sans-serif;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 * { box-sizing: border-box; }
@@ -46,19 +46,10 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .controls { right: 40px; }
 .closed .controls { opacity: 0; pointer-events: none; }
 
-.eyebrow {
-  display: inline-flex; align-items: center; gap: 8px; margin: 0 0 14px;
-  font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--soft);
-}
-.live-dot { width: 8px; height: 8px; border-radius: 50%; background: #ffffff55; }
-.live .live-dot { background: #4ade80; animation: pulse 1.8s infinite; }
-@keyframes pulse { 0% { box-shadow: 0 0 0 0 #4ade80aa; } 70% { box-shadow: 0 0 0 9px #4ade8000; } 100% { box-shadow: 0 0 0 0 #4ade8000; } }
-
-.story h1 { font-size: 36px; line-height: 1.08; letter-spacing: -0.02em; margin: 0 0 16px; font-weight: 750; text-shadow: 0 2px 24px #0a2a6b66; }
+.story h1 { font-size: 36px; line-height: 1.08; letter-spacing: -0.02em; margin: 0 0 16px; font-weight: 750; }
 .story p { color: var(--soft); margin: 0 0 22px; }
 .story p a { color: #fff; }
 
-.controls h2 { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--soft); margin: 0 0 10px; font-weight: 600; }
 .tips { list-style: none; padding: 0; margin: 0 0 16px; }
 .tips li { display: flex; align-items: center; gap: 6px; padding: 7px 0; border-bottom: 1px solid var(--line); color: #e6efff; font-size: 14px; }
 .tips li:last-child { border: 0; }
@@ -74,11 +65,11 @@ kbd.pressed { background: #0369a1; border-color: var(--accent); transform: trans
 .keys { font-size: 13px; color: var(--muted); margin: 0; }
 .keys b { color: #e6efff; font-weight: 600; }
 
-.mode3d { margin-bottom: 18px; padding: 14px; border-radius: 12px; background: #052e1acc; border: 1px solid #22c55e66; backdrop-filter: blur(10px); }
-.mode3d p { margin: 0 0 10px; font-size: 13px; color: #bbf7d0; }
-.seg { display: flex; gap: 4px; padding: 3px; background: #02180d; border-radius: 9px; }
-.seg button { flex: 1; padding: 6px 8px; border: 0; border-radius: 7px; background: none; font-size: 13px; color: #bbf7d0; }
-.seg button.on { background: #15803d; color: #fff; }
+.mode3d { margin-bottom: 20px; }
+.mode3d p { margin: 0 0 8px; font-size: 14px; color: var(--ink); }
+.seg { display: flex; gap: 4px; padding: 3px; background: #0b2f78; border-radius: 9px; }
+.seg button { flex: 1; padding: 6px 8px; border: 0; border-radius: 7px; background: none; font-size: 13px; color: var(--soft); }
+.seg button.on { background: #fff; color: #0b2f78; font-weight: 600; }
 
 .legal {
   position: fixed; inset: auto 0 14px 0; z-index: 4; text-align: center;
@@ -96,20 +87,11 @@ kbd.pressed { background: #0369a1; border-color: var(--accent); transform: trans
 .power-on {
   position: absolute; left: 50%; bottom: 13%; z-index: 6;
   transform: translateX(-50%);
-  display: inline-flex; align-items: center; gap: 10px;
-  padding: 13px 24px 13px 18px; border-radius: 999px; border: 1px solid #ffffff55;
-  background: #0a2a6bb3; backdrop-filter: blur(10px);
-  font-weight: 650; letter-spacing: 0.01em;
-  box-shadow: 0 10px 30px #0a1f5066;
-  animation: glow 2.2s ease-in-out infinite;
+  padding: 12px 26px; border-radius: 999px; border: 0;
+  background: #fff; color: #0b2f78; font-weight: 650;
   transition: opacity 0.4s, transform 0.4s;
 }
-.power-on:hover { background: #0d3584cc; }
-@keyframes glow { 0%, 100% { box-shadow: 0 0 0 0 #7dd3fc66, 0 10px 30px #0a1f5066; } 50% { box-shadow: 0 0 0 10px #7dd3fc00, 0 10px 30px #0a1f5066; } }
-.power-icon {
-  width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--accent); border-top-color: transparent; position: relative;
-}
-.power-icon::after { content: ""; position: absolute; left: 50%; top: -5px; width: 2px; height: 9px; margin-left: -1px; background: var(--accent); border-radius: 1px; }
+.power-on:hover { background: #e0ecff; }
 .open .power-on { opacity: 0; pointer-events: none; transform: translate(-50%, 12px); }
 
 /* ------------------------------------------------------------------ small windows */
@@ -124,4 +106,3 @@ kbd.pressed { background: #0369a1; border-color: var(--accent); transform: trans
   .legal { position: static; padding-bottom: 20px; }
 }
 .power-on[hidden] { display: none; }
-.closed .eyebrow { visibility: hidden; }

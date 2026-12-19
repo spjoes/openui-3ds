@@ -56,22 +56,17 @@ function unsupportedReason() {
   return null;
 }
 
-function setStatus(text, live = false) {
-  $('status-text').textContent = text;
-  document.body.classList.toggle('live', live);
-}
 
 let bootText = 'Starting the emulator…';
 function bootMessage(text, error = false) {
   bootText = text;
-  if (error) { bootError = text; setStatus('Could not start'); }
+  if (error) bootError = text;
 }
 
 async function bootEmulator() {
   const reason = unsupportedReason();
   if (reason) { bootMessage(reason, true); return; }
   bootMessage('Loading the emulator (11 MB of WebAssembly)…');
-  setStatus('Booting');
   let file;
   try { file = await romRequest; } catch (err) { bootMessage(`Could not load openui3ds.3dsx: ${err.message}`, true); return; }
 
@@ -512,11 +507,11 @@ async function powerOn() {
 $('power-on').addEventListener('click', powerOn);
 
 const easeInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
-const easeOutBack = (t) => 1 + 2.2 * (t - 1) ** 3 + 1.2 * (t - 1) ** 2;
+const easeOut = (t) => 1 - (1 - t) ** 3;
 function animateOpening(now) {
   if (!openStart) return;
   const t = Math.min(1, (now - openStart) / 1900);
-  setLid(LID_OPEN * easeOutBack(Math.min(1, t * 1.15)));
+  setLid(LID_OPEN * easeOut(Math.min(1, t * 1.15)));
   const from = orbit(CLOSED_VIEW.az, CLOSED_VIEW.el, viewDistance() * CLOSED_VIEW.zoom);
   const to = orbit(OPEN_VIEW.az, OPEN_VIEW.el, viewDistance() * OPEN_VIEW.zoom);
   camera.position.lerpVectors(from, to, easeInOut(t));
@@ -708,7 +703,6 @@ function frame(now) {
     bottomCtx.drawImage(src, BOTTOM.x, BOTTOM.y, BOTTOM.w, BOTTOM.h, 0, 0, BOTTOM.w, BOTTOM.h);
     if (!shown) {
       shown = true;
-      setStatus('Running live in your browser', true);
     }
   } else if (opened) {
     drawBootScreen(now);
