@@ -1,6 +1,7 @@
 #include "openui/parser.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <set>
 #include <sstream>
 #include <unordered_set>
@@ -237,11 +238,17 @@ private:
 
             case TokenType::FuncName: {
                 std::string fname = advance().strVal;
+                if (!match(TokenType::LParen)) {
+                    // Without "(" it isn't a call (section 1.6), so @Name reads as the reference
+                    // Name, as in lang-core. Mid-stream that is @Se on its way to @Set(...):
+                    // unresolved, not an unknown function or an action with no arguments.
+                    auto n = makeNode(ExprKind::Ref);
+                    n->strVal = std::move(fname);
+                    return n;
+                }
                 auto n = makeNode(ExprKind::FuncCall);
                 n->strVal = std::move(fname);
-                if (match(TokenType::LParen)) {
-                    n->args = parseArgList(TokenType::RParen);
-                }
+                n->args = parseArgList(TokenType::RParen);
                 return n;
             }
 
@@ -653,7 +660,17 @@ Program StreamingParser::push(const std::string& chunk) {
             if (mergedStmts.find(rs.id) == mergedStmts.end()) {
                 mergedOrder.push_back(rs.id);
             }
-            mergedStmts[rs.id] = buildStatement(rs, closed.wasIncomplete);
+            Statement st = buildStatement(rs, closed.wasIncomplete);
+            for (auto t = rs.tokens.rbegin(); t != rs.tokens.rend(); ++t) {
+                // Skip the brackets that implicit closing added past the received text
+                if (t->type == TokenType::Eof || t->start >= suffix.size()) continue;
+                // prepareSourceText drops trailing whitespace, so check the raw text: "$u " is complete
+                bool rawEndsInSpace = !rawBuffer_.empty() && std::isspace(static_cast<unsigned char>(rawBuffer_.back()));
+                if (t->type == TokenType::StateVar && t->end == suffix.size() && !rawEndsInSpace)
+                    st.partialStateName = t->strVal;
+                break;
+            }
+            mergedStmts[rs.id] = std::move(st);
         }
     }
 

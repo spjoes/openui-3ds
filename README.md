@@ -48,10 +48,12 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 ### Code quality
 
 - `libopenui` is platform-independent C++17. The 3DS renderer is split by component family, and one codebase builds both the `.3dsx` and an SDL2 desktop simulator.
-- A differential test compares `libopenui` with the official parser, `@openuidev/lang-core`. Both parse 14,746 programs generated from the fixtures: every prefix of every program, random chunk splits, and mutations.
-  - 12,367 agree, including all 58 official programs and all 290 random chunk splits.
-  - The other 2,379 are cut-off or mutated programs. [`tools/differential/known-differences.txt`](tools/differential/known-differences.txt) lists them, grouped by cause.
-  - In 1,455 of them, `libopenui` follows the spec text where lang-core doesn't. The file quotes the spec section for each of those groups.
+- A differential test compares `libopenui` with the official parser, `@openuidev/lang-core` 1.3.1. Both parse 14,746 programs generated from the fixtures: every prefix of every program, random chunk splits, and mutations.
+  - Every complete program gives the same result in both. That covers all 58 official programs, and all 290 random chunk splits of them.
+  - 12,638 programs agree. The other 2,108 are 1,827 cut-off programs and 281 mutated ones. [`tools/differential/known-differences.txt`](tools/differential/known-differences.txt) names the cause of each group and the spec section it falls under.
+  - In 1,731 of the cut-off programs, `libopenui` follows the spec text where lang-core doesn't. Most are errors that lang-core reports before the stream ends. Sections 2.2, 8.2 and 8.3 say to wait for the end.
+  - The other 96 cut-off programs differ in how a cut token closes, such as an object cut after a key. In the mutated programs, error recovery differs on the stray tokens.
+  - The comparison also found bugs in `libopenui`, now fixed. A custom action with an invalid argument fell back to the Button's default action. Section 6.3 says it does nothing. `Count(x)` without `@` reported an unknown component, where section 1.5 reads it as the reference `Count`.
   - CI fails on any difference that isn't in the file.
 - CI runs these steps on every push:
   - builds the `.3dsx` with devkitARM

@@ -156,15 +156,34 @@ public:
         defaultsSoFar_ = nullptr;
 
         // An undeclared $name is declared automatically with the default null (spec 5.1),
-        // wherever it appears. While streaming, the statement still being written is
-        // skipped, since its last $name may be only partly typed.
+        // wherever it appears. While streaming, a $name at the very end of the received text
+        // is left out, since it may be only partly typed.
         for (const auto& id : ctx_.program->statementOrder) {
             auto it = ctx_.program->statements.find(id);
             if (it == ctx_.program->statements.end()) continue;
-            if (ctx_.isStreaming && it->second.fromPending) continue;
+            const std::string& partial = it->second.partialStateName;
+            if (ctx_.isStreaming && !partial.empty()) {
+                std::unordered_map<std::string, Value> own;
+                int uses = 0;
+                countStateRef(it->second.expr, partial, uses);
+                collectStateRefs(it->second.expr, own);
+                if (uses == 1) own.erase(partial);
+                for (auto& kv : own) defaults.try_emplace(kv.first, std::move(kv.second));
+                continue;
+            }
             collectStateRefs(it->second.expr, defaults);
         }
         return defaults;
+    }
+
+    static void countStateRef(const ExprPtr& e, const std::string& name, int& uses) {
+        if (!e) return;
+        if ((e->kind == ExprKind::StateRef || e->kind == ExprKind::BindingAssign) && e->strVal == name) ++uses;
+        for (const auto& a : e->args) countStateRef(a, name, uses);
+        for (const auto& kv : e->entries) countStateRef(kv.second, name, uses);
+        countStateRef(e->left, name, uses);
+        countStateRef(e->right, name, uses);
+        countStateRef(e->third, name, uses);
     }
 
     static void collectStateRefs(const ExprPtr& e, std::unordered_map<std::string, Value>& out) {
@@ -357,13 +376,20 @@ public:
             }
         }
 
+        // A reference to a missing statement is unresolved (spec 2.3), and the list is parse
+        // metadata: it counts every reference in every statement the entry reaches, including
+        // a ternary branch or a short-circuited operand that evaluation skipped.
         while (!stack.empty()) {
             std::string cur = std::move(stack.back());
             stack.pop_back();
             if (!reachable.insert(cur).second) continue;
             auto it = ctx_.program->statements.find(cur);
-            if (it == ctx_.program->statements.end()) continue;
-            collectRefsInExpr(it->second.expr, stack);
+            if (it == ctx_.program->statements.end()) {
+                result_->unresolved.insert(cur);
+                continue;
+            }
+            std::vector<std::string> loopVars;
+            collectFreeRefs(it->second.expr, stack, loopVars);
         }
 
         for (const auto& id : ctx_.program->statementOrder) {
@@ -416,6 +442,41 @@ private:
         collectRefsInExpr(e->left, out);
         collectRefsInExpr(e->right, out);
         collectRefsInExpr(e->third, out);
+    }
+
+    bool isFunctionOrActionName(const std::string& name) const {
+        return isBuiltinFunction(name) || isBuiltinAction(name) ||
+               (ctx_.library && (ctx_.library->findFunction(name) || ctx_.library->findAction(name)));
+    }
+
+    // Like collectRefsInExpr, but leaves out @Each loop variables inside their templates, and
+    // the arguments that never reach the tree: those of an unknown component, and excess ones.
+    void collectFreeRefs(const ExprPtr& e, std::vector<std::string>& out, std::vector<std::string>& loopVars) const {
+        if (!e) return;
+        if (e->kind == ExprKind::Call && e->strVal != "Action" && e->strVal != "Query" && e->strVal != "Mutation") {
+            const ComponentSchema* schema = ctx_.library ? ctx_.library->findComponent(e->strVal) : nullptr;
+            if (!schema && isFunctionOrActionName(e->strVal)) out.push_back(e->strVal); // Count(x) is the reference Count
+            if (!schema) return;
+            for (size_t i = 0; i < e->args.size() && i < schema->props.size(); ++i) collectFreeRefs(e->args[i], out, loopVars);
+            return;
+        }
+        if (e->kind == ExprKind::Ref) {
+            if (std::find(loopVars.begin(), loopVars.end(), e->strVal) == loopVars.end()) out.push_back(e->strVal);
+            return;
+        }
+        if (e->kind == ExprKind::FuncCall && e->strVal == "Each" && e->args.size() >= 3 && e->args[1] &&
+            e->args[1]->kind == ExprKind::String) {
+            collectFreeRefs(e->args[0], out, loopVars);
+            loopVars.push_back(e->args[1]->strVal);
+            for (size_t i = 2; i < e->args.size(); ++i) collectFreeRefs(e->args[i], out, loopVars);
+            loopVars.pop_back();
+            return;
+        }
+        for (const auto& a : e->args) collectFreeRefs(a, out, loopVars);
+        for (const auto& kv : e->entries) collectFreeRefs(kv.second, out, loopVars);
+        collectFreeRefs(e->left, out, loopVars);
+        collectFreeRefs(e->right, out, loopVars);
+        collectFreeRefs(e->third, out, loopVars);
     }
 
     Value readState(const std::string& stateName) {
@@ -605,6 +666,11 @@ private:
         }
 
         const ComponentSchema* schema = ctx_.library ? ctx_.library->findComponent(name) : nullptr;
+        if (!schema && isFunctionOrActionName(name)) {
+            // Spec 1.5: built-ins, actions and custom functions need the @. Count(x) parses
+            // as the reference Count, and the arguments are lost.
+            return evalRef(name, valuePos);
+        }
         if (!schema) {
             std::string avail;
             if (ctx_.library) {
@@ -635,8 +701,14 @@ private:
                     if (ps.hasDefault) {
                         ci.props.emplace_back(ps.name, ps.defaultValue);
                     } else if (!ctx_.isStreaming) {
-                        report("parser", "missing-required", "missing required field \"/" + ps.name + "\"", name,
-                               "/" + ps.name, schema->buildHint());
+                        // Every later prop is missing too. Report each required one without a
+                        // default, each with its own path, then drop the component.
+                        for (size_t j = i; j < schema->props.size(); ++j) {
+                            const PropSchema& m = schema->props[j];
+                            if (!m.required || m.hasDefault) continue;
+                            report("parser", "missing-required", "missing required field \"/" + m.name + "\"", name,
+                                   "/" + m.name, schema->buildHint());
+                        }
                         return Value::makeUnresolved(); // drop component
                     } else {
                         return Value::makeUnresolved();
@@ -677,7 +749,14 @@ private:
             // (null-required, type-mismatch; spec section 8) are for literals, so a null leaves
             // the prop out and any other value is passed through.
             const bool fromState = readsState(argExpr);
-            if (fromState && !argVal.isNull()) {
+            // An operator, member access or function call is also only known when it runs. A
+            // scalar result in a scalar prop passes through like a state value, so
+            // Text(@Count(rows)) shows the count instead of dropping the Text (spec 8.1).
+            const bool computedScalar = isComputedExpr(argExpr) &&
+                                        (argVal.isString() || argVal.isNumber() || argVal.isBool()) &&
+                                        (ps.type == PropType::String || ps.type == PropType::Number ||
+                                         ps.type == PropType::Boolean || ps.type == PropType::Any);
+            if ((fromState || computedScalar) && !argVal.isNull()) {
                 ci.props.emplace_back(ps.name, std::move(argVal));
                 continue;
             }
@@ -734,6 +813,25 @@ private:
     }
 
     // True when the expression's value depends on a $state variable.
+    // An operator, member access or function call, directly or through a chain of references
+    bool isComputedExpr(const ExprPtr& e, int hops = 0) const {
+        if (!e) return false;
+        switch (e->kind) {
+            case ExprKind::Unary: case ExprKind::Binary: case ExprKind::Ternary:
+            case ExprKind::Member: case ExprKind::Index: case ExprKind::FuncCall:
+                return true;
+            case ExprKind::StateRef:
+                return hops > 0; // s = $n, read through the reference s
+            case ExprKind::Ref: {
+                if (!ctx_.program || hops >= 16) return false;
+                auto it = ctx_.program->statements.find(e->strVal);
+                return it != ctx_.program->statements.end() && isComputedExpr(it->second.expr, hops + 1);
+            }
+            default:
+                return false;
+        }
+    }
+
     static bool readsState(const ExprPtr& e) {
         if (!e) return false;
         if (e->kind == ExprKind::StateRef) return true;
@@ -772,8 +870,14 @@ private:
                     }
                 }
             } else if (name == "Run") {
-                if (!expr->args.empty() && expr->args[0]) {
-                    ac.args.push_back(Value::makeString(expr->args[0]->strVal));
+                // The target must name a query or mutation statement. Anything else, such as
+                // @Run(newTi) cut off mid-name, can't run, so the step is left out.
+                if (!expr->args.empty() && expr->args[0] && expr->args[0]->kind == ExprKind::Ref && ctx_.program) {
+                    auto it = ctx_.program->statements.find(expr->args[0]->strVal);
+                    if (it != ctx_.program->statements.end() &&
+                        (it->second.kind == StatementKind::Query || it->second.kind == StatementKind::Mutation)) {
+                        ac.args.push_back(Value::makeString(expr->args[0]->strVal));
+                    }
                 }
             } else if (name == "ToAssistant") {
                 if (expr->args.size() >= 1) {
@@ -791,8 +895,8 @@ private:
                 }
             }
             // Spec 6.3: an action missing a required argument does nothing, so a Set without
-            // its target and value, or a Reset or Run with no target, leaves the list. @ToAssistant() sends an empty message.
-            if ((name == "Reset" || name == "Run") && ac.args.empty()) return Value::makeAction(ActionList{});
+            // its target and value, or a Reset, Run or OpenUrl with no target, leaves the list. @ToAssistant() sends an empty message.
+            if ((name == "Reset" || name == "Run" || name == "OpenUrl") && ac.args.empty()) return Value::makeAction(ActionList{});
             if (name == "Set" && ac.args.size() < 2) return Value::makeAction(ActionList{});  // target and value
             if (name == "ToAssistant" && ac.args.empty()) ac.args.push_back(Value::makeString(""));
             return Value::makeAction(ActionList{{std::move(ac)}});
@@ -807,21 +911,34 @@ private:
         if (ctx_.library) {
             if (const ActionSchema* as = ctx_.library->findAction(name)) {
                 if (evaluatingDefaults_) return Value::makeNull();
+                // Spec 6.3: an invalid argument, or a required one that is missing or null with no
+                // default, makes the action do nothing. That is an Action with no steps, not null:
+                // a null action would fall back to the component's default action.
+                const Value doNothing = Value::makeAction(ActionList{});
                 ActionCall ac;
                 ac.name = name;
                 for (size_t i = 0; i < as->params.size(); ++i) {
                     const PropSchema& ps = as->params[i];
                     if (i < expr->args.size()) {
                         Value v = evalExpr(expr->args[i], false);
+                        if (v.isUnresolved()) v = Value::makeNull();
                         if (!v.isNull() && !matchesPropType(v, ps, ctx_.isStreaming)) {
-                            report("parser", "type-mismatch", "Invalid argument for action @" + name);
-                            return Value::makeNull();
+                            report("parser", "type-mismatch", "Invalid argument for action @" + name, "",
+                                   "/" + ps.name);
+                            return doNothing;
                         }
-                        ac.args.push_back(v.isUnresolved() ? Value::makeNull() : std::move(v));
+                        if (v.isNull() && ps.required) {
+                            if (!ps.hasDefault) return doNothing; // null when built: no error
+                            v = ps.defaultValue;
+                        }
+                        ac.args.push_back(std::move(v));
                     } else if (ps.hasDefault) {
                         ac.args.push_back(ps.defaultValue);
                     } else if (ps.required) {
-                        return Value::makeNull();
+                        if (!ctx_.isStreaming)
+                            report("parser", "missing-required", "missing required argument \"/" + ps.name +
+                                   "\" for action @" + name, "", "/" + ps.name);
+                        return doNothing;
                     }
                 }
                 return Value::makeAction(ActionList{{std::move(ac)}});

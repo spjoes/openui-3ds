@@ -569,9 +569,12 @@ static std::string joinSet(const std::set<std::string>& s) {
 
 // Compares one parsed program against expected.json using the rules in
 // spec/fixtures/1.0/README.md. Returns "" on a match, otherwise what differed.
+// streaming: the program is a prefix of a stream that hasn't ended, evaluated the way Session
+// evaluates it mid-stream (enum and no-root checks wait for the end, section 8.2).
 static std::string checkProgram(const Program& prog, const LibrarySpec& lib, const Value& expected,
-                                const std::string& mergedText, const std::string& caseName) {
-    EvalResult er = evaluateProgram({&prog, &lib, nullptr, nullptr, nullptr, false});
+                                const std::string& mergedText, const std::string& caseName,
+                                bool streaming = false) {
+    EvalResult er = evaluateProgram({&prog, &lib, nullptr, nullptr, nullptr, streaming});
     std::string reason;
 
     Value gotRoot;
@@ -583,7 +586,7 @@ static std::string checkProgram(const Program& prog, const LibrarySpec& lib, con
     if (caseName.find("-roundtrip-") != std::string::npos) {
         std::string text = serializeTree(er.root, lib);
         Program again = parseProgram(text, lib, false);
-        EvalResult er2 = evaluateProgram({&again, &lib, nullptr, nullptr, nullptr, false});
+        EvalResult er2 = evaluateProgram({&again, &lib, nullptr, nullptr, nullptr, streaming});
         Value root2;
         parseJson(er2.root.toConformanceJson(), root2);
         if (!jsonValuesEqual(root2, gotRoot)) reason += "roundtrip changed root; serialized as:\n" + text + "\n";
@@ -808,15 +811,17 @@ static int runDifferential(const std::string& path, const LibrarySpec& lib, cons
         std::string kind = id.substr(0, id.find(' '));
         const Value* expected = c.getField("expected");
         Program prog;
+        bool streaming = false;
         if (const Value* chunks = c.getField("chunks"); chunks && chunks->isArray() && chunks->arrVal) {
             StreamingParser sp(lib);
             for (const auto& ch : *chunks->arrVal) prog = sp.push(ch.strVal);
             const Value* complete = c.getField("complete");
             if (complete && complete->toBoolean()) prog = sp.finish();
+            else streaming = true;
         } else {
             prog = parseProgram(fieldStr(c, "text"), lib, false);
         }
-        std::string why = expected ? checkProgram(prog, lib, *expected, "", id) : "no expected result";
+        std::string why = expected ? checkProgram(prog, lib, *expected, "", id, streaming) : "no expected result";
         auto& k = byKind[kind];
         ++k.first;
         ++total;

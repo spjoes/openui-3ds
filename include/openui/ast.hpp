@@ -89,6 +89,9 @@ struct Statement {
     StatementKind kind = StatementKind::Value;
     ExprPtr expr;
     bool fromPending = false;
+    // While streaming: a $name that ends exactly where the received text ends. It may be only
+    // partly typed ($na on its way to $name), so it isn't declared automatically yet.
+    std::string partialStateName;
     bool tooDeep = false;  // nested past kMaxExprDepth or kMaxTreeDepth; the deeper part was cut off
 };
 
