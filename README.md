@@ -33,7 +33,7 @@ How the repo maps to the Renderer criteria, and how to check each claim.
 - Per-frame caches keep layout and text measurement cheap on the 3DS's 268 MHz CPU.
 
 ```sh
-git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
+git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec  # on Windows add -c core.autocrlf=false
 make -f Makefile.host all && ./build/test_conformance /tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host render-check
 make -f Makefile.host render-fuzz FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
