@@ -32,12 +32,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   padding: 22px 32px; pointer-events: none;
 }
 .top > * { pointer-events: auto; }
-.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: 0.01em; text-decoration: none; }
-.brand-mark {
-  width: 18px; height: 18px; border-radius: 5px;
-  background: linear-gradient(135deg, #7dd3fc, #ffffff);
-  box-shadow: 0 0 18px #7dd3fc88;
-}
+.brand { display: flex; align-items: center; font-weight: 650; letter-spacing: 0.01em; }
 .top nav { display: flex; gap: 22px; }
 .top nav a { color: var(--soft); text-decoration: none; font-size: 14px; }
 .top nav a:hover { color: #fff; }
@@ -62,15 +57,6 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .story h1 { font-size: 36px; line-height: 1.08; letter-spacing: -0.02em; margin: 0 0 16px; font-weight: 750; text-shadow: 0 2px 24px #0a2a6b66; }
 .story p { color: var(--soft); margin: 0 0 22px; }
 .story p a { color: #fff; }
-
-.stats {
-  display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin: 0;
-  border-radius: 12px; overflow: hidden; background: var(--line);
-  backdrop-filter: blur(10px);
-}
-.stats div { background: var(--panel); padding: 10px 12px; }
-.stats dt { font-size: 11px; color: var(--muted); }
-.stats dd { margin: 2px 0 0; font: 600 18px/1.2 ui-monospace, "SF Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }
 
 .controls h2 { font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--soft); margin: 0 0 10px; font-weight: 600; }
 .tips { list-style: none; padding: 0; margin: 0 0 16px; }
@@ -138,3 +124,4 @@ kbd.pressed { background: #0369a1; border-color: var(--accent); transform: trans
   .legal { position: static; padding-bottom: 20px; }
 }
 .power-on[hidden] { display: none; }
+.closed .eyebrow { visibility: hidden; }

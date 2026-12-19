@@ -13,7 +13,7 @@ const $ = (id) => document.getElementById(id);
 // Offsets into the frontend's SharedState struct (gaemboy3ds_web.cpp).
 const OFF = {
   status: 0, throttle: 20, buttons: 24, pointerX: 28, pointerY: 32, pointerDown: 36,
-  analogLX: 40, analogLY: 44, framesTotal: 48, emuFps: 64, audioRingPtr: 340, audioRingFrames: 344,
+  analogLX: 40, analogLY: 44, framesTotal: 48, audioRingPtr: 340, audioRingFrames: 344,
 };
 const STATE_SIZE = 360;
 
@@ -39,13 +39,11 @@ let memory = null;
 let base = 0;
 let audioCtx = null;
 let audioNode = null;
-let bootStarted = 0;
 let bootError = null;
 
 const i32 = () => new Int32Array(memory.buffer);
 const readI = (k) => Atomics.load(i32(), (base + OFF[k]) >> 2);
 const writeI = (k, v) => Atomics.store(i32(), (base + OFF[k]) >> 2, v);
-const readF = (k) => new Float32Array(memory.buffer)[(base + OFF[k]) >> 2];
 const running = () => memory && readI('status') === 2;
 
 const romRequest = fetch('openui3ds.3dsx')
@@ -81,7 +79,6 @@ async function bootEmulator() {
   screen.width = FRAME.w;
   screen.height = FRAME.h;
   const offscreen = screen.transferControlToOffscreen();
-  bootStarted = performance.now();
   worker = new Worker('./gaemboy3ds-worker.js', { type: 'module' });
   worker.onerror = (e) => bootMessage(`The emulator stopped: ${e.message || 'unknown error'}`, true);
   worker.onmessage = ({ data }) => {
@@ -475,7 +472,7 @@ function viewDistance() {
   const needW = wide ? 15.2 / (1 - 680 / innerWidth) : 16.5;
   return Math.max(17.5 / (2 * half), needW / (2 * half * aspect));
 }
-const CLOSED_VIEW = { az: -30, el: 24, zoom: 0.8 };
+const CLOSED_VIEW = { az: -30, el: 24, zoom: 0.95 };
 const OPEN_VIEW = { az: 0, el: 38, zoom: 1 };
 
 let opened = false;
@@ -696,7 +693,6 @@ function animateParts(now) {
 
 // ---------------------------------------------------------------- frame loop
 
-let statsAt = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   writeInput(now);
@@ -712,13 +708,7 @@ function frame(now) {
     bottomCtx.drawImage(src, BOTTOM.x, BOTTOM.y, BOTTOM.w, BOTTOM.h, 0, 0, BOTTOM.w, BOTTOM.h);
     if (!shown) {
       shown = true;
-      $('stat-boot').textContent = `${((now - bootStarted) / 1000).toFixed(1)} s`;
       setStatus('Running live in your browser', true);
-    }
-    if (now - statsAt > 500) {
-      statsAt = now;
-      $('stat-fps').textContent = readF('emuFps').toFixed(0);
-      $('stat-frames').textContent = readI('framesTotal').toLocaleString('en-US');
     }
   } else if (opened) {
     drawBootScreen(now);
