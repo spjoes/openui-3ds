@@ -57,6 +57,34 @@ jobs:
             openui3ds.smdh
             openui3ds.elf
 
+  web-demo:
+    # Publishes web/ (the .3dsx running in Azahar compiled to WebAssembly) to GitHub Pages.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [test-openui-core, build-3dsx]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: openui3ds-homebrew
+          path: build-3ds
+      - name: Assemble the browser demo
+        run: web/build.sh build-3ds/openui3ds.3dsx
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test-openui-core, build-3dsx]

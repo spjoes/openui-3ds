@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUI 3DS · live in your browser</title>
+<meta name="description" content="The real OpenUI 3DS homebrew, running in an emulated Nintendo 3DS in your browser.">
+<meta name="theme-color" content="#07080c">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+  { "imports": { "three": "./vendor/three/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+<script>
+  // GitHub Pages cannot send COOP/COEP headers, which WebAssembly threads need.
+  // coi-sw.js adds them; the page reloads once under its control.
+  if (!window.crossOriginIsolated && window.isSecureContext && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./coi-sw.js').then(() => {
+      if (!navigator.serviceWorker.controller && !sessionStorage.getItem('coi-reload')) {
+        sessionStorage.setItem('coi-reload', '1');
+        navigator.serviceWorker.ready.then(() => location.reload());
+      }
+    });
+  } else {
+    sessionStorage.removeItem('coi-reload');
+  }
+</script>
+</head>
+<body class="closed">
+
+<header class="top">
+  <a class="brand" href="https://github.com/spjoes/openui-3ds">
+    <span class="brand-mark"></span>OpenUI 3DS
+  </a>
+  <nav>
+    <a href="https://github.com/spjoes/openui-3ds">Source</a>
+    <a href="https://github.com/spjoes/openui-3ds/releases/latest">Download .3dsx</a>
+  </nav>
+</header>
+
+<aside class="story">
+  <p class="eyebrow"><span class="live-dot"></span><span id="status-text">Not running yet</span></p>
+  <h1>Not a mockup.<br>A real 3DS app.</h1>
+  <p>This is the same <code>openui3ds.3dsx</code> you would copy to an SD card: ARM11 machine code,
+     drawn with Citro2D, running on an emulated PICA200 GPU. The emulator is
+     <a href="https://github.com/azahar-emu/azahar">Azahar</a> compiled to WebAssembly.</p>
+  <dl class="stats">
+    <div><dt>Emulated FPS</dt><dd id="stat-fps">–</dd></div>
+    <div><dt>Frames drawn</dt><dd id="stat-frames">–</dd></div>
+    <div><dt>Boot time</dt><dd id="stat-boot">–</dd></div>
+  </dl>
+</aside>
+
+<main class="stage" id="stage">
+  <canvas id="gl" aria-label="The handheld, running OpenUI 3DS. Drag to look around."></canvas>
+  <button class="power-on" id="power-on">
+    <span class="power-icon"></span>
+    <span>Open it up</span>
+  </button>
+</main>
+
+<aside class="controls">
+  <div class="mode3d" id="mode3d" hidden>
+    <p>3D is on. How do you want to see it?</p>
+    <div class="seg">
+      <button data-mode="wiggle" class="on">No glasses</button>
+      <button data-mode="anaglyph">Red/cyan glasses</button>
+    </div>
+  </div>
+  <h2>Try this</h2>
+  <ul class="tips">
+    <li><kbd data-key="l">L</kbd><kbd data-key="r">R</kbd> switch demos</li>
+    <li><kbd data-key="x">X</kbd> replay the stream as it arrives</li>
+    <li><kbd data-key="y">Y</kbd> show the OpenUI source and <code>$state</code></li>
+    <li><kbd>Click</kbd> the bottom screen: it is a touch screen</li>
+    <li><kbd>Drag</kbd> anywhere else to look around the handheld</li>
+    <li><kbd>Scroll</kbd> over the top screen, or drag the Circle Pad, to scroll</li>
+    <li><kbd data-key="3d" id="depth-toggle" class="clickable">3D</kbd> push the 3D slider up (right of the top screen): every layer has real depth</li>
+  </ul>
+  <p class="keys">Every button on the handheld works. On the keyboard <b>A B X Y L R</b> are themselves,
+     arrows are the D-pad, <b>Enter</b> is START and <b>Shift</b> is SELECT. Gamepads work too.</p>
+</aside>
+
+<footer class="legal">
+  Emulation by <a href="https://github.com/azahar-emu/azahar">Azahar</a> (GPLv3) through
+  <a href="https://github.com/DomenicoGonnelli/gaemboy-3ds-web">GAEMBOY 3DS Web</a> (GPLv3,
+  <a href="SOURCE.txt">source for this build</a>). Not affiliated with Nintendo.
+  Desktop Chrome, Edge or Safari recommended.
+</footer>
+
+<canvas id="screen" class="emu-canvas" aria-hidden="true"></canvas>
+<script type="module" src="app.js"></script>
+</body>
+</html>

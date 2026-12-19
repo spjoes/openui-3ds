@@ -4,11 +4,15 @@ Generative UI on a 2011 handheld. Ask a model a question and the answer streams 
 
 ![A dashboard streaming in on the 3DS top screen](docs/streaming.gif)
 
+**[▶ Try it in your browser](https://spjoes.github.io/openui-3ds/)**: no 3DS needed. The real `openui3ds.3dsx` runs on a 3D model of the handheld, in [Azahar](https://github.com/azahar-emu/azahar) compiled to WebAssembly by [GAEMBOY 3DS Web](https://github.com/DomenicoGonnelli/gaemboy-3ds-web). Click the bottom screen to touch it, and push the 3D slider for stereoscopic 3D.
+
 **[Download the latest release](https://github.com/spjoes/openui-3ds/releases/latest)** (`openui3ds.3dsx`, for the Homebrew Launcher or Azahar).
 
 ## For judges
 
 How the repo maps to the Renderer criteria, and how to check each claim.
+
+The quickest check is the [browser demo](https://spjoes.github.io/openui-3ds/): the same `.3dsx` as the release, built by CI from this commit, with nothing to install. Its source is in [`web/`](web).
 
 **Spec coverage**
 - All **59/59** official OpenUI 1.0 conformance cases pass at level 1 and all **12/12** interaction cases at level 2, run against the upstream `spec/fixtures/1.0` on every push (`tests/test_conformance.cpp`).
