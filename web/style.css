@@ -65,7 +65,8 @@ kbd.pressed { background: #0369a1; border-color: var(--accent); transform: trans
 .keys { font-size: 13px; color: var(--muted); margin: 0; }
 .keys b { color: #e6efff; font-weight: 600; }
 
-.mode3d { margin-bottom: 20px; }
+.mode3d { margin-bottom: 20px; transition: opacity 0.2s, visibility 0.2s; }
+.mode3d.off { opacity: 0; visibility: hidden; }
 .mode3d p { margin: 0 0 8px; font-size: 14px; color: var(--ink); }
 .seg { display: flex; gap: 4px; padding: 3px; background: #0b2f78; border-radius: 9px; }
 .seg button { flex: 1; padding: 6px 8px; border: 0; border-radius: 7px; background: none; font-size: 13px; color: var(--soft); }

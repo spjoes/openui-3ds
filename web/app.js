@@ -653,7 +653,7 @@ function setDepth(value) {
   depth = Math.max(0, Math.min(1, value));
   const on = depth >= 0.05;
   document.body.classList.toggle('stereo', on);
-  $('mode3d').hidden = !on;
+  $('mode3d').classList.toggle('off', !on);
   $('depth-toggle')?.classList.toggle('pressed', on);
 }
 document.querySelectorAll('#mode3d button').forEach((b) => b.addEventListener('click', () => {
