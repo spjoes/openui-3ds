@@ -10,9 +10,15 @@
 
 namespace openui {
 
-// Deepest expression tree the parser accepts, and the deepest the evaluator will recurse.
-// Real programs stay far below it. It bounds stack use on the 3DS (spec section 10).
-constexpr int kMaxExprDepth = 128;
+// Limits that bound stack use on the 3DS (spec section 10). Real programs stay far below both.
+// - kMaxExprDepth: how deep expressions may nest, counting each bracket, call, operand or
+//   unary operator. A chain such as `a + b + c` counts once: the evaluator walks it in a loop.
+//   The evaluator recurses no deeper than this, references included.
+// - kMaxTreeDepth: the deepest the syntax tree may be when chains count in full, for the
+//   functions that walk every node.
+// Anything deeper is cut off at the limit and the rest of the statement is kept.
+constexpr int kMaxExprDepth = 256;
+constexpr int kMaxTreeDepth = 2048;
 
 enum class ExprKind : uint8_t {
     Null,
@@ -43,6 +49,30 @@ struct Expr {
     std::shared_ptr<Expr> left;
     std::shared_ptr<Expr> right;
     std::shared_ptr<Expr> third; // else branch for Ternary
+
+    Expr() = default;
+    Expr(const Expr&) = default;
+    Expr& operator=(const Expr&) = default;
+    // Frees the subtree with a loop. The default destructor would recurse once per level.
+    ~Expr() {
+        std::vector<std::shared_ptr<Expr>> pending;
+        auto take = [&pending](std::shared_ptr<Expr>& p) {
+            if (p && p.use_count() == 1) pending.push_back(std::move(p));
+        };
+        auto takeChildren = [&take](Expr& e) {
+            for (auto& a : e.args) take(a);
+            for (auto& kv : e.entries) take(kv.second);
+            take(e.left);
+            take(e.right);
+            take(e.third);
+        };
+        takeChildren(*this);
+        while (!pending.empty()) {
+            std::shared_ptr<Expr> e = std::move(pending.back());
+            pending.pop_back();
+            takeChildren(*e);
+        }
+    }
 };
 
 using ExprPtr = std::shared_ptr<Expr>;
@@ -59,7 +89,7 @@ struct Statement {
     StatementKind kind = StatementKind::Value;
     ExprPtr expr;
     bool fromPending = false;
-    bool tooDeep = false;  // nested deeper than kMaxExprDepth; expr was replaced with null
+    bool tooDeep = false;  // nested past kMaxExprDepth or kMaxTreeDepth; the deeper part was cut off
 };
 
 struct OpenUIError {

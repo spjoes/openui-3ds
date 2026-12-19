@@ -25,6 +25,8 @@ jobs:
         # Final frame streamed = one-shot render; controls used mid-stream keep their values;
         # the 12 official interaction cases pass by tapping the drawn widgets.
         run: make -f Makefile.host CXX=g++ stream-render FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
+      - name: Render the deepest accepted programs with the stack capped at 1 MB (the 3DS gets 2 MB)
+        run: make -f Makefile.host CXX=g++ deep-check FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
       - name: Differential test against the official @openuidev/lang-core
         # known-differences.txt was generated from the fixtures at this commit
         run: |

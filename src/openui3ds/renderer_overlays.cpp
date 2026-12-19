@@ -30,7 +30,7 @@ int weekday(int y, int m, int d) {
 }
 
 std::string formatDate(int y, int m, int d) {
-    char buf[16];
+    char buf[40];  // room for any three ints, so GCC can prove it never truncates
     std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d", y, m, d);
     return buf;
 }

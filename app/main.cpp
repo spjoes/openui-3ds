@@ -11,10 +11,11 @@
 #include "openui3ds/citro2d_canvas.hpp"
 #include <3ds.h>
 
-// libctru's default main-thread stack is small. The parser and evaluator stop at kMaxExprDepth,
-// and the deepest program they accept needs about 256 KB on the desktop, so give it 1 MB.
+// libctru's default main-thread stack is small. The parser and evaluator stop at kMaxExprDepth
+// and kMaxTreeDepth. The deepest programs they accept render on a 64-bit desktop with the stack
+// capped at 1 MB (make deep-check), so 2 MB leaves room to spare.
 extern "C" {
-u32 __stacksize__ = 1024 * 1024;
+u32 __stacksize__ = 2 * 1024 * 1024;
 }
 #else
 #include "openui3ds/sdl2_canvas.hpp"

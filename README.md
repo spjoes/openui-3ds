@@ -58,8 +58,8 @@ This section maps the repo to the Renderer criteria and shows how to check each 
   - runs the render test and the differential test above
   - fuzzes the pipeline with thousands of malformed programs. Each one goes through parsing, evaluation, edits and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
   - feeds the pipeline 13 deeply nested programs, from 5,000 nested brackets to a 50,000-term sum.
-- The parser and evaluator stop at 128 levels of nesting. A statement that nests deeper is dropped with a `parse-exception` error, and the rest of the page still renders. A chain of references deeper than the limit stops there with a `runtime-error`.
-- On the desktop, the deep-nesting tests pass with the stack cut to 256 KB. The 3DS build sets a 1 MB stack.
+- Nesting is capped at 256 levels. Past that, the deeper part becomes null with a `parse-exception` error, and the rest of the statement and the page still render. A chain of references deeper than the limit stops there with a `runtime-error`. An operator chain such as `1 + 1 + 1` counts as one level, since the evaluator walks it in a loop, up to 2,048 terms.
+- `make deep-check` renders the deepest programs the limits allow with the stack capped at 1 MB. The 3DS build sets a 2 MB stack. The official `lang-core` crashes with a stack overflow on several of these inputs.
 - The build has no compiler warnings.
 - Per-frame caches keep layout and text measurement cheap on the 3DS's 268 MHz CPU.
 
@@ -71,6 +71,7 @@ make -f Makefile.host all && ./build/test_conformance /tmp/openui-spec/spec/fixt
 make -f Makefile.host render-check
 make -f Makefile.host stream-render FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host render-fuzz FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
+make -f Makefile.host deep-check FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host differential FIXTURES=/tmp/openui-spec/spec/fixtures/1.0  # needs Node. The list matches the fixtures at b8aa798
 ```
 

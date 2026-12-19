@@ -30,8 +30,9 @@ private:
     int depth_ = 0;
     bool tooDeep_ = false;
 
-    // Counts recursion through parseTernary and parseUnary. Past the limit the parser returns
-    // null without descending, so hostile input can't overflow the stack (spec section 10).
+    // Counts one level per nested expression (parseTernary) and per unary operator. Past the
+    // limit the parser returns null without descending, so hostile input can't overflow the
+    // stack (spec section 10).
     struct DepthGuard {
         ExprParser& p;
         bool ok;
@@ -124,9 +125,9 @@ private:
     }
 
     ExprPtr parseUnary() {
-        DepthGuard guard(*this);
-        if (!guard.ok) return makeNode(ExprKind::Null);
         if (peek().type == TokenType::Bang || peek().type == TokenType::Minus) {
+            DepthGuard guard(*this);
+            if (!guard.ok) return makeNode(ExprKind::Null);
             std::string op = advance().strVal;
             auto node = makeNode(ExprKind::Unary);
             node->strVal = std::move(op);
@@ -306,43 +307,39 @@ private:
     }
 };
 
-// Children of a node, for the iterative walks below.
-template <typename F>
-void forEachChild(Expr& e, F&& f) {
-    for (auto& a : e.args) f(a);
-    for (auto& kv : e.entries) f(kv.second);
-    f(e.left);
-    f(e.right);
-    f(e.third);
-}
-
-// Longest root-to-leaf path, walked with an explicit stack. Long operator chains such as
-// `1+1+1+...` build deep trees without deep parser recursion, so this is checked separately.
-int exprDepth(const ExprPtr& root) {
-    int maxDepth = 0;
-    std::vector<std::pair<Expr*, int>> stack;
-    if (root) stack.emplace_back(root.get(), 1);
+// Cuts the tree off past kMaxExprDepth (where an operator chain's left side counts as the
+// same level, as the evaluator loops over it) or kMaxTreeDepth (every level counts). A node
+// at either limit becomes null. Walks with an explicit stack. Returns true if it cut anything.
+bool cutOffDeepParts(Expr& root) {
+    struct Item {
+        Expr* e;
+        int depth;      // every level counts
+        int evalDepth;  // a Binary's left operand that is itself a Binary doesn't count
+    };
+    bool cut = false;
+    std::vector<Item> stack{{&root, 1, 1}};
     while (!stack.empty()) {
-        Expr* e = stack.back().first;
-        int d = stack.back().second;
+        Item it = stack.back();
         stack.pop_back();
-        maxDepth = std::max(maxDepth, d);
-        if (maxDepth > kMaxExprDepth) break;
-        forEachChild(*e, [&](ExprPtr& c) { if (c) stack.emplace_back(c.get(), d + 1); });
+        Expr& e = *it.e;
+        if (it.depth >= kMaxTreeDepth || it.evalDepth >= kMaxExprDepth) {
+            bool hasChildren = !e.args.empty() || !e.entries.empty() || e.left || e.right || e.third;
+            if (hasChildren) {
+                e = Expr{};  // the old children are freed by ~Expr without recursion
+                cut = true;
+            }
+            continue;
+        }
+        auto push = [&](const ExprPtr& c, bool sameLevel) {
+            if (c) stack.push_back({c.get(), it.depth + 1, it.evalDepth + (sameLevel ? 0 : 1)});
+        };
+        for (const auto& a : e.args) push(a, false);
+        for (const auto& kv : e.entries) push(kv.second, false);
+        push(e.left, e.kind == ExprKind::Binary && e.left && e.left->kind == ExprKind::Binary);
+        push(e.right, false);
+        push(e.third, false);
     }
-    return maxDepth;
-}
-
-// Frees a tree without recursion. The shared_ptr destructors would otherwise recurse once per level.
-void releaseIteratively(ExprPtr root) {
-    std::vector<ExprPtr> stack;
-    if (root) stack.push_back(std::move(root));
-    while (!stack.empty()) {
-        ExprPtr e = std::move(stack.back());
-        stack.pop_back();
-        if (e.use_count() != 1) continue;  // still owned elsewhere; that owner frees it
-        forEachChild(*e, [&](ExprPtr& c) { if (c) stack.push_back(std::move(c)); });
-    }
+    return cut;
 }
 
 Statement buildStatement(const RawStatement& raw, bool fromPending) {
@@ -352,13 +349,10 @@ Statement buildStatement(const RawStatement& raw, bool fromPending) {
 
     ExprParser ep(raw.tokens);
     stmt.expr = ep.parseExpression();
-    if (ep.tooDeep() || exprDepth(stmt.expr) > kMaxExprDepth) {
-        // Spec section 8: the parser failed on this statement (parse-exception). It's dropped
-        // and the rest of the program still renders.
-        releaseIteratively(std::move(stmt.expr));
-        stmt.expr = std::make_shared<Expr>();
-        stmt.tooDeep = true;
-    }
+    // Spec section 8: the parser couldn't take all of this statement (parse-exception). The part
+    // past the limit becomes null, and the rest of the statement and program still render.
+    bool cut = stmt.expr && cutOffDeepParts(*stmt.expr);
+    if (ep.tooDeep() || cut) stmt.tooDeep = true;
 
     // Statement kind (spec/language.md section 2.1): Query or Mutation when that call is the
     // whole right side, State when the left side is $name, otherwise Value.
@@ -394,7 +388,8 @@ Program assembleProgram(const std::vector<std::string>& order,
             err.source = "parser";
             err.code = "parse-exception";
             err.statementId = st.id;
-            err.message = "Expression nests deeper than " + std::to_string(kMaxExprDepth) + " levels";
+            err.message = "Expression nests deeper than " + std::to_string(kMaxExprDepth) +
+                          " levels; the deeper part was dropped";
             prog.parseErrors.push_back(std::move(err));
         }
         if (st.kind == StatementKind::Query && st.expr) {

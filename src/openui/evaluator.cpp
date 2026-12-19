@@ -496,20 +496,27 @@ private:
         return v;
     }
 
+    // A chain such as `a + b - c` is left-nested: ((a + b) - c). It's evaluated left to right in
+    // a loop, so a long chain doesn't recurse once per operator (see kMaxExprDepth).
     Value evalBinary(const ExprPtr& expr) {
-        const std::string& op = expr->strVal;
-        // Short-circuit && and ||
-        if (op == "&&") {
-            Value l = evalExpr(expr->left, false);
-            return l.toBoolean() ? evalExpr(expr->right, false) : l;
+        std::vector<const Expr*> chain;  // outermost first
+        const Expr* e = expr.get();
+        while (e->kind == ExprKind::Binary && e->left && e->left->kind == ExprKind::Binary) {
+            chain.push_back(e);
+            e = e->left.get();
         }
-        if (op == "||") {
-            Value l = evalExpr(expr->left, false);
-            return l.toBoolean() ? l : evalExpr(expr->right, false);
-        }
+        chain.push_back(e);
+        Value acc = evalExpr(chain.back()->left, false);
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) acc = applyBinary((*it)->strVal, std::move(acc), (*it)->right);
+        return acc;
+    }
 
-        Value l = evalExpr(expr->left, false);
-        Value r = evalExpr(expr->right, false);
+    Value applyBinary(const std::string& op, Value l, const ExprPtr& rightExpr) {
+        // Short-circuit && and ||
+        if (op == "&&") return l.toBoolean() ? evalExpr(rightExpr, false) : l;
+        if (op == "||") return l.toBoolean() ? l : evalExpr(rightExpr, false);
+
+        Value r = evalExpr(rightExpr, false);
 
         if (op == "==") return Value::makeBool(jsLooseEquals(l, r));
         if (op == "!=") return Value::makeBool(!jsLooseEquals(l, r));

@@ -43,7 +43,7 @@ HEADERS := $(wildcard include/*/*.hpp src/*/*.hpp app/*.hpp tests/*.hpp third_pa
 
 CORE_OBJS := $(patsubst src/openui/%.cpp,$(BUILD)/core_%.o,$(CORE_SRCS))
 
-.PHONY: all test sim lib clean render-check render-fuzz stream-render differential
+.PHONY: all test sim lib clean render-check render-fuzz stream-render differential deep-check
 
 all: lib test sim
 
@@ -94,6 +94,13 @@ render-check: $(BUILD)/openui3ds_sim
 # FIXTURES points at spec/fixtures/1.0; FUZZ_ITERS sets how many programs.
 FIXTURES   ?= ../openui/spec/fixtures/1.0
 FUZZ_ITERS ?= 1500
+# Render the deeply nested programs with the stack capped at 1 MB, half of what the 3DS build
+# gets (app/main.cpp). Each nests past the limits, so this renders the deepest accepted trees.
+deep-check: $(BUILD)/test_conformance $(BUILD)/openui3ds_sim
+	rm -rf $(BUILD)/deep
+	OPENUI_FUZZ_ITERS=0 OPENUI_FUZZ_DUMP=$(BUILD)/deep ./$(BUILD)/test_conformance $(FIXTURES) > /dev/null
+	ulimit -s 1024 && SDL_VIDEODRIVER=dummy ./$(BUILD)/openui3ds_sim --render-dir $(BUILD)/deep
+
 render-fuzz: $(BUILD)/test_conformance $(BUILD)/openui3ds_sim
 	rm -rf $(BUILD)/fuzz
 	OPENUI_FUZZ_ITERS=$(FUZZ_ITERS) OPENUI_FUZZ_DUMP=$(BUILD)/fuzz ./$(BUILD)/test_conformance $(FIXTURES) > /dev/null

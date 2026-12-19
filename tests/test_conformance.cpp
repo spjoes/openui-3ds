@@ -768,9 +768,9 @@ static void fuzzPipeline(const fs::path& fixturesRoot) {
         streamed.applyPatch(src);
         openui3ds::normalizeTree(streamed.rootTree());
     }
-    // The renderer streams in 16-byte chunks, so it gets shorter versions, still 4x the limit.
+    // The renderer streams in 16-byte chunks, so it gets shorter versions, still twice the limit.
     if (dump)
-        for (const auto& [name, src] : deepPrograms(4 * kMaxExprDepth))
+        for (const auto& [name, src] : deepPrograms(2 * kMaxExprDepth))
             std::ofstream(fs::path(dump) / ("deep-" + name + ".oui"), std::ios::binary) << src;
     std::cout << "[Fuzz] " << deep.size() << " deeply nested programs (5,000 to 50,000 levels deep): no crash\n";
 }
