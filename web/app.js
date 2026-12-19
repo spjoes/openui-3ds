@@ -119,35 +119,9 @@ const topCanvas = Object.assign(document.createElement('canvas'), { width: TOP.w
 const bottomCanvas = Object.assign(document.createElement('canvas'), { width: BOTTOM.w, height: BOTTOM.h });
 const topCtx = topCanvas.getContext('2d');
 const bottomCtx = bottomCanvas.getContext('2d');
-const eyeCanvas = new OffscreenCanvas(TOP.w, TOP.h);
-const eyeCtx = eyeCanvas.getContext('2d');
 let mode3d = 'anaglyph';
 let depth = 0;          // 3D slider, 0..1
-let shown = false;
-
-function drawTop(src, now) {
-  const eye = (x) => [src, x + TOP.x, TOP.y, TOP.w, TOP.h, 0, 0, TOP.w, TOP.h];
-  topCtx.globalCompositeOperation = 'copy';
-  if (depth < 0.05) { topCtx.drawImage(...eye(0)); return; }
-  if (mode3d === 'wiggle') {
-    // Alternating the two eye images a few times a second lets the brain fuse the depth.
-    const period = 190 - 90 * depth;
-    topCtx.drawImage(...eye(Math.floor(now / period) % 2 ? EYE_W : 0));
-    return;
-  }
-  // Red/cyan anaglyph: left eye in the red channel, right eye in green and blue.
-  topCtx.drawImage(...eye(0));
-  topCtx.globalCompositeOperation = 'multiply';
-  topCtx.fillStyle = '#f00';
-  topCtx.fillRect(0, 0, TOP.w, TOP.h);
-  eyeCtx.globalCompositeOperation = 'copy';
-  eyeCtx.drawImage(...eye(EYE_W));
-  eyeCtx.globalCompositeOperation = 'multiply';
-  eyeCtx.fillStyle = '#0ff';
-  eyeCtx.fillRect(0, 0, TOP.w, TOP.h);
-  topCtx.globalCompositeOperation = 'lighter';
-  topCtx.drawImage(eyeCanvas, 0, 0);
-}
+let lastFrame = -1;
 
 // What the top screen shows until the app's first frame.
 function drawBootScreen(now) {
@@ -355,12 +329,43 @@ function screenTexture(canvas) {
   t.anisotropy = renderer.capabilities.getMaxAnisotropy();
   return t;
 }
-const topTex = screenTexture(topCanvas);
+const topTex = screenTexture(topCanvas);         // the boot screen, until the first frame
 const bottomTex = screenTexture(bottomCanvas);
-const screenMaterial = (tex) => new THREE.MeshPhysicalMaterial({
-  color: 0x000000, emissive: 0xffffff, emissiveMap: tex, roughness: 0.06, metalness: 0,
-  envMapIntensity: 0.12, toneMapped: false,
-});
+// The emulator's whole stereo frame, uploaded once per emulated frame. Each screen's shader
+// crops its own part, and the top screen mixes the two eyes for red/cyan glasses.
+const frameTex = screenTexture($('screen'));
+frameTex.generateMipmaps = false;
+frameTex.minFilter = THREE.LinearFilter;
+
+function screenMaterial(tex) {
+  const m = new THREE.MeshPhysicalMaterial({
+    color: 0x000000, emissive: 0xffffff, emissiveMap: tex, roughness: 0.06, metalness: 0,
+    envMapIntensity: 0.12, toneMapped: false,
+  });
+  // crop: x, y, w, h of the screen within the texture; eyeShift: offset to the right eye.
+  m.userData.uniforms = {
+    crop: { value: new THREE.Vector4(0, 0, 1, 1) }, eyeShift: { value: 0 }, anaglyph: { value: 0 },
+  };
+  m.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, m.userData.uniforms);
+    shader.fragmentShader = 'uniform vec4 crop;\nuniform float eyeShift;\nuniform float anaglyph;\n' +
+      shader.fragmentShader.replace('#include <emissivemap_fragment>', `
+        vec2 cropUv = crop.xy + vEmissiveMapUv * crop.zw;
+        vec3 left = texture2D(emissiveMap, cropUv).rgb;
+        vec3 right = texture2D(emissiveMap, cropUv + vec2(eyeShift, 0.0)).rgb;
+        totalEmissiveRadiance *= mix(left, vec3(left.r, right.g, right.b), anaglyph);`);
+  };
+  return m;
+}
+
+// Points a screen at its crop of the emulator frame.
+function showFrame(mesh, area, eyeX = 0, anaglyph = 0) {
+  const m = mesh.material;
+  m.emissiveMap = frameTex;
+  m.userData.uniforms.crop.value.set((area.x + eyeX) / FRAME.w, area.y / FRAME.h, area.w / FRAME.w, area.h / FRAME.h);
+  m.userData.uniforms.eyeShift.value = EYE_W / FRAME.w;
+  m.userData.uniforms.anaglyph.value = anaglyph;
+}
 
 // Moving parts. Rest positions are captured when the model loads.
 const parts = {};
@@ -703,18 +708,19 @@ function frame(now) {
 
   const status = memory ? readI('status') : 0;
   if (status === 3 && !bootError) bootMessage('The emulator hit an error.', true);
-  if (status === 2 && readI('framesTotal') > 2) {
-    const src = $('screen');
-    drawTop(src, now);
-    bottomCtx.globalCompositeOperation = 'copy';
-    bottomCtx.drawImage(src, BOTTOM.x, BOTTOM.y, BOTTOM.w, BOTTOM.h, 0, 0, BOTTOM.w, BOTTOM.h);
-    if (!shown) {
-      shown = true;
-    }
+  const frames = status === 2 ? readI('framesTotal') : 0;
+  if (frames > 2 && screenTop && screenBottom) {
+    if (frames !== lastFrame) { lastFrame = frames; frameTex.needsUpdate = true; }
+    const on = depth >= 0.05;
+    // Alternating the two eye images a few times a second lets the brain fuse the depth.
+    const wiggleEye = on && mode3d === 'wiggle' && Math.floor(now / (190 - 90 * depth)) % 2 ? EYE_W : 0;
+    showFrame(screenTop, TOP, wiggleEye, on && mode3d === 'anaglyph' ? 1 : 0);
+    showFrame(screenBottom, BOTTOM);
   } else if (opened) {
     drawBootScreen(now);
+    topTex.needsUpdate = true;
+    bottomTex.needsUpdate = true;
   }
-  if (opened) { topTex.needsUpdate = true; bottomTex.needsUpdate = true; }
 
   if (!openStart && controls.enabled) controls.update();
   renderer.render(scene, camera);
