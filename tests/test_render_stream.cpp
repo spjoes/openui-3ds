@@ -1,0 +1,289 @@
+// Streaming must not change what ends up on screen (OpenUI Lang 1.0, section 4).
+//
+// For every built-in demo, every examples/*.oui and every tests/render/*.oui, this streams
+// the program through the real renderer one byte at a time and, separately, in random
+// chunks, drawing a full frame (both screens, 3D on) after every chunk. When the stream
+// ends, the final frame must match a frame from the same program parsed in one go, draw
+// call for draw call, on the top screen and in both bottom-screen modes.
+//
+// Frames are compared as a list of draw calls from a recording canvas with a frozen clock
+// and fixed text metrics, so the comparison is exact and doesn't depend on a GPU or fonts.
+
+#include "app/demos.hpp"
+#include "openui/runtime.hpp"
+#include "openui/schema.hpp"
+#include "openui3ds/canvas.hpp"
+#include "openui3ds/image_cache.hpp"
+#include "openui3ds/renderer.hpp"
+
+#include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace openui;
+using namespace openui3ds;
+
+namespace {
+
+constexpr uint64_t kClockMs = 100000;  // frozen, so spinners and blinking carets hold still
+
+class RecordingCanvas : public Canvas {
+public:
+    std::string log;
+    size_t calls = 0;
+
+    bool init() override { return true; }
+    void shutdown() override {}
+    void pollInput(InputState&) override {}
+
+    void beginFrame() override { log.clear(); calls = 0; }
+    void beginScreen(ScreenTarget target, Color c) override {
+        rec("screen %d %s", static_cast<int>(target), col(c).c_str());
+    }
+    void endFrame() override {}
+
+    void drawRect(float x, float y, float w, float h, Color c, float d) override {
+        rec("rect %.2f %.2f %.2f %.2f %s %.2f", sx(x, d), y, w, h, col(c).c_str(), d);
+    }
+    void drawRectOutline(float x, float y, float w, float h, float t, Color c, float d) override {
+        rec("outline %.2f %.2f %.2f %.2f %.2f %s %.2f", sx(x, d), y, w, h, t, col(c).c_str(), d);
+    }
+    void drawLine(float x1, float y1, float x2, float y2, float t, Color c, float d) override {
+        rec("line %.2f %.2f %.2f %.2f %.2f %s %.2f", sx(x1, d), y1, sx(x2, d), y2, t, col(c).c_str(), d);
+    }
+    void drawCircle(float cx, float cy, float r, Color c, float d) override {
+        rec("circle %.2f %.2f %.2f %s %.2f", sx(cx, d), cy, r, col(c).c_str(), d);
+    }
+    void drawTriangle(float x0, float y0, float x1, float y1, float x2, float y2, Color c, float d) override {
+        rec("tri %.2f %.2f %.2f %.2f %.2f %.2f %s %.2f", sx(x0, d), y0, sx(x1, d), y1, sx(x2, d), y2, col(c).c_str(), d);
+    }
+    // Fixed metrics: every code point is 20 units wide at scale 1.
+    float measureTextWidth(const std::string& text, float scale) override {
+        size_t points = 0;
+        for (unsigned char ch : text) points += (ch & 0xC0) != 0x80;
+        return static_cast<float>(points) * 20.0f * scale;
+    }
+    float measureTextHeight(float scale) override { return 30.0f * scale; }
+    void drawText(float x, float y, float scale, Color c, const std::string& text, float d) override {
+        rec("text %.2f %.2f %.3f %s %.2f ", sx(x, d), y, scale, col(c).c_str(), d);
+        log += text;
+        log += '\n';
+    }
+    // Texture ids depend on when each image finished decoding, so frames record a texture by
+    // its size instead. texturesCreated tells capture() when every image has decoded.
+    size_t texturesCreated = 0;
+    uint32_t createTexture(const uint8_t*, int w, int h) override {
+        textureSizes_.push_back(std::to_string(w) + "x" + std::to_string(h));
+        ++texturesCreated;
+        return static_cast<uint32_t>(textureSizes_.size());
+    }
+    void drawTexture(uint32_t tex, float x, float y, float w, float h, float d) override {
+        rec("texture %s %.2f %.2f %.2f %.2f %.2f", textureSizes_.at(tex - 1).c_str(), sx(x, d), y, w, h, d);
+    }
+    void setClip(const Rect& r) override { rec("clip %.2f %.2f %.2f %.2f", r.x, r.y, r.w, r.h); }
+    void clearClip() override { rec("noclip"); }
+    bool openKeyboard(const std::string&, const std::string&, std::string&) override { return false; }
+    uint64_t nowMs() const override { return kClockMs; }
+
+private:
+    std::vector<std::string> textureSizes_;
+
+    float sx(float x, float depth) const { return x + parallaxScale_ * depth; }
+    static std::string col(Color c) {
+        char b[16];
+        std::snprintf(b, sizeof(b), "%02x%02x%02x%02x", c.r, c.g, c.b, c.a);
+        return b;
+    }
+    __attribute__((format(printf, 2, 3))) void rec(const char* fmt, ...) {
+        char b[256];
+        va_list ap;
+        va_start(ap, fmt);
+        std::vsnprintf(b, sizeof(b), fmt, ap);
+        va_end(ap);
+        log += b;
+        log += '\n';
+        ++calls;
+    }
+};
+
+// The tools the demos call, with fixed answers so both runs see the same data.
+void registerTools(Session& s) {
+    s.registerTool("3ds_hardware", [](const Value&) -> ToolCallResult {
+        return {true, Value::makeObject({
+            {"platform", Value::makeString("3DS")}, {"batteryPercent", Value::makeNumber(80)},
+            {"charging", Value::makeBool(false)}, {"wifiLevel", Value::makeNumber(3)},
+            {"slider3D", Value::makeNumber(1)}, {"accelX", Value::makeNumber(0)},
+            {"accelY", Value::makeNumber(0)}, {"uptimeSeconds", Value::makeNumber(42)}}), ""};
+    });
+    s.registerTool("listTickets", [](const Value&) -> ToolCallResult {
+        Array rows;
+        rows.push_back(Value::makeObject({{"title", Value::makeString("Ticket")},
+                                          {"priority", Value::makeString("high")},
+                                          {"score", Value::makeNumber(91)}}));
+        return {true, Value::makeObject({{"rows", Value::makeArray(std::move(rows))}}), ""};
+    });
+    s.registerTool("resolveTop", [](const Value&) -> ToolCallResult {
+        return {true, Value::makeObject({{"resolved", Value::makeNumber(1)}}), ""};
+    });
+}
+
+struct Shots {
+    std::string top;      // the whole frame with the default bottom-screen mode
+    std::string inspect;  // the whole frame with the stream / $state inspector on the bottom
+};
+
+// Images decode one per frame, so draw until a frame decodes nothing new, then capture the
+// frame in both bottom-screen modes.
+Shots capture(Renderer& r, Session& s, RecordingCanvas& c) {
+    for (int quiet = 0, guard = 0; quiet < 3 && guard < 200; ++guard) {
+        size_t before = c.texturesCreated;
+        r.renderFrame(c, s, 1.0f);
+        quiet = c.texturesCreated == before ? quiet + 1 : 0;
+    }
+    Shots out;
+    out.top = c.log;
+    r.cycleBottomMode();
+    r.renderFrame(c, s, 1.0f);
+    out.inspect = c.log;
+    r.cycleBottomMode();
+    return out;
+}
+
+Shots oneShot(const LibrarySpec& lib, const std::string& src) {
+    Session s(lib);
+    registerTools(s);
+    Renderer r;
+    RecordingCanvas c;
+    s.setProgram(src);
+    s.tick(kClockMs);
+    return capture(r, s, c);
+}
+
+struct Streamed {
+    Shots shots;
+    size_t frames = 0;
+    size_t firstUiAt = 0;  // bytes received when a component first appeared on screen
+};
+
+Streamed streamed(const LibrarySpec& lib, const std::string& src, const std::vector<size_t>& cuts) {
+    Session s(lib);
+    registerTools(s);
+    Renderer r;
+    RecordingCanvas c;
+    s.reset();
+    Streamed out;
+    size_t pos = 0;
+    for (size_t cut : cuts) {
+        s.pushChunk(src.substr(pos, cut - pos));
+        pos = cut;
+        s.tick(kClockMs);
+        r.renderFrame(c, s, 1.0f);
+        ++out.frames;
+        if (!out.firstUiAt && r.metrics().nodeCount > 0) out.firstUiAt = pos;
+    }
+    s.finishStream();
+    s.tick(kClockMs);
+    out.shots = capture(r, s, c);
+    return out;
+}
+
+// Line number and text of the first difference, for the failure message.
+std::string firstDifference(const std::string& a, const std::string& b) {
+    std::istringstream sa(a), sb(b);
+    std::string la, lb;
+    for (int line = 1;; ++line) {
+        bool ga = static_cast<bool>(std::getline(sa, la));
+        bool gb = static_cast<bool>(std::getline(sb, lb));
+        if (!ga && !gb) return "";
+        if (!ga) la = "<end>";
+        if (!gb) lb = "<end>";
+        if (la != lb) {
+            return "draw call " + std::to_string(line) + "\n        one-shot: " + la + "\n        streamed: " + lb;
+        }
+    }
+}
+
+bool readFile(const std::filesystem::path& p, std::string& out) {
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+}  // namespace
+
+int main() {
+    ImageCache::setNetworkEnabled(false);
+    const LibrarySpec lib = createStandard3DSLibrary();
+
+    std::vector<std::pair<std::string, std::string>> programs;
+    for (const auto& d : getShowcaseDemos()) programs.emplace_back("demo: " + d.name, d.source);
+    for (const char* dir : {"examples", "tests/render"}) {
+        std::vector<std::filesystem::path> files;
+        for (const auto& e : std::filesystem::directory_iterator(dir)) {
+            if (e.path().extension() == ".oui") files.push_back(e.path());
+        }
+        std::sort(files.begin(), files.end());
+        for (const auto& f : files) {
+            std::string src;
+            if (readFile(f, src)) programs.emplace_back(f.string(), src);
+        }
+    }
+
+    std::mt19937 rng(20251220);
+    int failed = 0;
+    size_t totalFrames = 0;
+    for (const auto& [name, src] : programs) {
+        const Shots expected = oneShot(lib, src);
+
+        std::vector<size_t> byteCuts;
+        for (size_t i = 1; i <= src.size(); ++i) byteCuts.push_back(i);
+        std::vector<size_t> randomCuts;
+        for (size_t i = 0; i < src.size();) {
+            i = std::min(src.size(), i + 1 + rng() % 48);
+            randomCuts.push_back(i);
+        }
+
+        std::string problem;
+        Streamed last;
+        for (const auto* cuts : {&byteCuts, &randomCuts}) {
+            last = streamed(lib, src, *cuts);
+            totalFrames += last.frames;
+            const char* how = cuts == &byteCuts ? "1 byte at a time" : "in random chunks";
+            if (last.shots.top != expected.top) {
+                problem = std::string("streamed ") + how + ": " + firstDifference(expected.top, last.shots.top);
+            } else if (last.shots.inspect != expected.inspect) {
+                problem = std::string("streamed ") + how + ", inspector: " + firstDifference(expected.inspect, last.shots.inspect);
+            }
+            if (!problem.empty()) {
+                // OPENUI_STREAM_DUMP=<dir> writes both frames for a diff tool.
+                if (const char* dir = std::getenv("OPENUI_STREAM_DUMP")) {
+                    std::string base = std::string(dir) + "/" + std::to_string(failed);
+                    std::ofstream(base + "-oneshot.txt") << expected.top << "\n--- inspector ---\n" << expected.inspect;
+                    std::ofstream(base + "-streamed.txt") << last.shots.top << "\n--- inspector ---\n" << last.shots.inspect;
+                }
+                break;
+            }
+        }
+
+        if (problem.empty()) {
+            std::printf("stream-render %-40s ok  %5zu bytes, first component at byte %zu\n",
+                        name.c_str(), src.size(), last.firstUiAt);
+        } else {
+            std::printf("stream-render %-40s FAIL\n    %s\n", name.c_str(), problem.c_str());
+            ++failed;
+        }
+    }
+    std::printf("stream-render: %zu programs, %zu streamed frames drawn, %d failed\n",
+                programs.size(), totalFrames, failed);
+    return failed ? 1 : 0;
+}

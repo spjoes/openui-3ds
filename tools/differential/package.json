@@ -1,0 +1,10 @@
+{
+  "name": "openui3ds-differential",
+  "private": true,
+  "type": "module",
+  "description": "Runs the official @openuidev/lang-core over generated programs to make expected results for the C++ runner",
+  "dependencies": {
+    "@openuidev/lang-core": "1.3.1",
+    "zod": "4.1.12"
+  }
+}

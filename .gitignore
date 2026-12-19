@@ -29,3 +29,5 @@ config.json
 # Promo video project (Blender, footage, renders, audio): kept locally only
 video/
 web/dist/
+node_modules/
+build-asan/

@@ -21,6 +21,15 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcurl4-openssl-dev
       - name: Render every demo, example and component headless
         run: make -f Makefile.host CXX=g++ render-check
+      - name: Stream every demo and example through the renderer; final frame must equal a one-shot render
+        run: make -f Makefile.host CXX=g++ stream-render
+      - name: Differential test against the official @openuidev/lang-core
+        # known-differences.txt was generated from the fixtures at this commit
+        run: |
+          git init -q /tmp/openui-pinned
+          git -C /tmp/openui-pinned fetch -q --depth 1 https://github.com/thesysdev/openui.git b8aa7986387325157c811a0bf2cb11e50ce156a0
+          git -C /tmp/openui-pinned checkout -q FETCH_HEAD
+          make -f Makefile.host CXX=g++ differential FIXTURES=/tmp/openui-pinned/spec/fixtures/1.0
       - name: Conformance, fuzzing and fuzzed rendering under ASan and UBSan
         env:
           ASAN_OPTIONS: detect_leaks=0

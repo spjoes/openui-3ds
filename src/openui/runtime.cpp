@@ -200,6 +200,14 @@ void Session::applyStateDefaults(const std::unordered_map<std::string, Value>& d
             stateStore_[kv.first] = kv.second;
         }
     }
+    // A cut-off name such as "$u" (on its way to "$urgentOnly") is declared only while the
+    // stream is mid-token. Drop it once no statement declares it, unless the user set it.
+    for (auto it = stateStore_.begin(); it != stateStore_.end();) {
+        auto mod = userModifiedState_.find(it->first);
+        bool userSet = mod != userModifiedState_.end() && mod->second;
+        if (!defaults.count(it->first) && !userSet) it = stateStore_.erase(it);
+        else ++it;
+    }
 }
 
 void Session::reevaluate() {

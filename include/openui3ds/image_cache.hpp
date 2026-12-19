@@ -38,6 +38,10 @@ public:
     ImageCache(const ImageCache&) = delete;
     ImageCache& operator=(const ImageCache&) = delete;
 
+    // Tests turn the network off so http(s) images fail at once instead of arriving at a
+    // time that depends on the connection.
+    static void setNetworkEnabled(bool enabled) { networkEnabled_ = enabled; }
+
     // Look up an image, queueing it the first time it is seen. Never blocks.
     const Image& request(const std::string& src);
 
@@ -53,6 +57,7 @@ public:
     std::vector<std::string> localFailures() const;
 
 private:
+    static inline bool networkEnabled_ = true;
     struct Entry {
         Image image;
         std::string bytes;        // raw file bytes waiting to be decoded

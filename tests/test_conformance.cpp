@@ -871,6 +871,73 @@ static void fuzzPipeline(const fs::path& fixturesRoot) {
     std::cout << "[Fuzz] " << iters << " mangled programs through stream, evaluate, edit and normalize: no crash\n";
 }
 
+// Each line of the file is { id, text } or { id, chunks, complete }, plus the expected
+// result from lang-core, compared with the official rules (checkProgram). Prints a count per
+// kind of case and the first few differences of each kind.
+//
+// knownPath, if given, lists the ids of cases known to differ (one per line). Then only a
+// difference that isn't listed fails the run, so CI catches regressions while the listed
+// cases (where libopenui follows the spec text and lang-core doesn't) stay visible.
+static int runDifferential(const std::string& path, const LibrarySpec& lib, const std::string& knownPath) {
+    std::set<std::string> known;
+    if (!knownPath.empty()) {
+        std::ifstream kf(knownPath);
+        for (std::string l; std::getline(kf, l);) if (!l.empty() && l[0] != '#') known.insert(l);
+    }
+    int newDifferences = 0, nowAgree = 0;
+    std::ifstream in(path);
+    if (!in) {
+        std::cerr << "Cannot read " << path << "\n";
+        return 1;
+    }
+    std::map<std::string, std::pair<int, int>> byKind;  // kind -> (cases, differences)
+    int total = 0, differences = 0;
+    for (std::string line; std::getline(in, line);) {
+        if (line.empty()) continue;
+        Value c;
+        if (!parseJson(line, c)) {
+            std::cerr << "Bad line in " << path << "\n";
+            return 1;
+        }
+        std::string id = fieldStr(c, "id");
+        std::string kind = id.substr(0, id.find(' '));
+        const Value* expected = c.getField("expected");
+        Program prog;
+        if (const Value* chunks = c.getField("chunks"); chunks && chunks->isArray() && chunks->arrVal) {
+            StreamingParser sp(lib);
+            for (const auto& ch : *chunks->arrVal) prog = sp.push(ch.strVal);
+            const Value* complete = c.getField("complete");
+            if (complete && complete->toBoolean()) prog = sp.finish();
+        } else {
+            prog = parseProgram(fieldStr(c, "text"), lib, false);
+        }
+        std::string why = expected ? checkProgram(prog, lib, *expected, "", id) : "no expected result";
+        auto& k = byKind[kind];
+        ++k.first;
+        ++total;
+        if (!why.empty()) {
+            ++k.second;
+            ++differences;
+            bool isNew = !knownPath.empty() && !known.count(id);
+            newDifferences += isNew;
+            if (std::getenv("OPENUI_DIFF_IDS")) std::cout << id << "\n";
+            else if (isNew || std::getenv("OPENUI_DIFF_ALL") || (knownPath.empty() && k.second <= 5))
+                std::cout << "  DIFF " << (isNew ? "(new) " : "") << id << ":\n  " << why;
+        } else if (known.count(id)) {
+            ++nowAgree;
+        }
+    }
+    std::cout << "\n[Differential vs lang-core] " << total << " programs, " << differences << " differences\n";
+    for (const auto& [kind, k] : byKind)
+        std::cout << "  " << kind << ": " << k.first - k.second << " / " << k.first << " agree\n";
+    if (!knownPath.empty()) {
+        std::cout << "  " << newDifferences << " differences not in " << knownPath << "\n";
+        if (nowAgree) std::cout << "  " << nowAgree << " listed cases now agree; regenerate the list\n";
+        return newDifferences == 0 ? 0 : 1;
+    }
+    return differences == 0 ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
     runUnitTests();
     runNormalizeTests();
@@ -907,6 +974,11 @@ int main(int argc, char** argv) {
             return Value::makeNull();
         };
     }
+
+    // --differential <cases.jsonl>: check against what the official lang-core makes of
+    // generated programs (tools/differential/oracle.mjs writes the file).
+    if (argc >= 4 && std::string(argv[2]) == "--differential")
+        return runDifferential(argv[3], lib, argc >= 5 ? argv[4] : "");
 
     int passed = 0;
     int failed = 0;

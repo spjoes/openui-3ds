@@ -33,6 +33,7 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 ### Streaming
 
 - The streaming parser closes unfinished brackets and strings as tokens arrive, so the UI is drawn on every frame mid-stream. Only the statement that changed is parsed again.
+- Streaming never changes what ends up on screen. `make -f Makefile.host stream-render` streams every demo, every example and the all-components page through the real renderer, one byte at a time and again in random chunks, drawing a full frame after each chunk (24,633 frames). When the stream ends, the frame must equal a one-shot render of the same program, draw call for draw call, on both screens. CI runs it on every push.
 - Section 4 of the spec says streaming must give the same result as parsing. That is tested on every case:
   - the streaming cases are also checked as a single batch parse
   - every other case is streamed one character at a time, with each partial frame evaluated, and must end with the same result
@@ -42,10 +43,13 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 ### Code quality
 
 - `libopenui` is platform-independent C++17. The 3DS renderer is split by component family, and one codebase builds both the `.3dsx` and an SDL2 desktop simulator.
+- A differential test checks `libopenui` against the official `@openuidev/lang-core` (`make -f Makefile.host differential`). Both run 14,746 programs generated from the fixtures: every prefix of every program, random chunkings and mutations. 12,367 agree, including every official program and all 290 random-chunk streams. The other 2,379 are cut-off or mutated programs, listed with their causes in [`tools/differential/known-differences.txt`](tools/differential/known-differences.txt). In the largest groups, `libopenui` follows the spec text where lang-core doesn't. CI fails on any difference not in that list.
 - CI on every push:
   - builds the `.3dsx` with devkitARM
   - runs the unit and conformance suites, then runs them again under ASan and UBSan
   - renders every demo, every example and all 90 components headless (`make -f Makefile.host render-check`)
+  - streams them through the renderer and compares the final frame with a one-shot render (`make -f Makefile.host stream-render`)
+  - runs the differential test against lang-core (`make -f Makefile.host differential`)
   - fuzzes the pipeline: thousands of malformed programs (cut short, spliced, with stray tokens and bad UTF-8) go through parsing, evaluation, edits and rendering. Section 10 of the spec says generated content must never crash the host (`make -f Makefile.host render-fuzz`).
 - The build has no compiler warnings.
 - Per-frame caches keep layout and text measurement cheap on the 3DS's 268 MHz CPU.
@@ -56,7 +60,9 @@ To run the same checks yourself:
 git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec  # on Windows add -c core.autocrlf=false
 make -f Makefile.host all && ./build/test_conformance /tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host render-check
+make -f Makefile.host stream-render
 make -f Makefile.host render-fuzz FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
+make -f Makefile.host differential FIXTURES=/tmp/openui-spec/spec/fixtures/1.0  # needs Node; the list matches the fixtures at b8aa798
 ```
 
 ## How the code is organized

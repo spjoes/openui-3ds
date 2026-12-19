@@ -642,7 +642,17 @@ private:
                 continue;
             }
 
+            // A value read from state is only known at runtime. The parse-time checks
+            // (null-required, type-mismatch; spec section 8) are for literals, so a null leaves
+            // the prop out and any other value is passed through.
+            const bool fromState = readsState(argExpr);
+            if (fromState && !argVal.isNull()) {
+                ci.props.emplace_back(ps.name, std::move(argVal));
+                continue;
+            }
+
             if (argVal.isNull()) {
+                if (fromState) continue;
                 if (ps.required) {
                     if (ps.hasDefault) {
                         ci.props.emplace_back(ps.name, ps.defaultValue);
@@ -692,6 +702,16 @@ private:
         return Value::makeComponent(std::move(ci));
     }
 
+    // True when the expression's value depends on a $state variable.
+    static bool readsState(const ExprPtr& e) {
+        if (!e) return false;
+        if (e->kind == ExprKind::StateRef) return true;
+        if (e->kind == ExprKind::Call || e->kind == ExprKind::Array) return false;  // checked item by item
+        for (const auto& a : e->args) if (readsState(a)) return true;
+        for (const auto& kv : e->entries) if (readsState(kv.second)) return true;
+        return readsState(e->left) || readsState(e->right) || readsState(e->third);
+    }
+
     Value evalFuncOrActionCall(const ExprPtr& expr) {
         const std::string& name = expr->strVal;
 
@@ -739,6 +759,11 @@ private:
                     ac.args.push_back(url.isUnresolved() ? Value::makeNull() : std::move(url));
                 }
             }
+            // Spec 6.3: an action missing a required argument does nothing, so a Set without
+            // its target and value, or a Reset or Run with no target, leaves the list. @ToAssistant() sends an empty message.
+            if ((name == "Reset" || name == "Run") && ac.args.empty()) return Value::makeAction(ActionList{});
+            if (name == "Set" && ac.args.size() < 2) return Value::makeAction(ActionList{});  // target and value
+            if (name == "ToAssistant" && ac.args.empty()) ac.args.push_back(Value::makeString(""));
             return Value::makeAction(ActionList{{std::move(ac)}});
         }
 

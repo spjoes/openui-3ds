@@ -137,7 +137,8 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, openui::Session& 
         const openui::Value* rulesProp = node.getProp("rules");
         std::string curVal = resolveBindingOrValue(session, valProp, enclosingForm, name);
 
-        if (rulesProp && !rulesProp->isNull() && !name.empty()) {
+        // Not while streaming: a value cut off mid-stream would be saved as if the user typed it.
+        if (rulesProp && !rulesProp->isNull() && !name.empty() && !session.isStreaming()) {
             session.setFormField(enclosingForm, name, openui::Value::makeString(curVal), "input", *rulesProp);
         }
 
@@ -186,7 +187,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, openui::Session& 
         if (std::string bound = bindingName(valProp); !bound.empty()) cur = session.getState(bound);
         else if (!name.empty()) cur = session.getFormField(enclosingForm, name);
         if (cur.isNull() && valProp && !valProp->isBinding()) cur = *valProp;
-        if (rulesProp && !rulesProp->isNull() && !name.empty()) {
+        if (rulesProp && !rulesProp->isNull() && !name.empty() && !session.isStreaming()) {
             session.setFormField(enclosingForm, name, cur, "datepicker", *rulesProp);
         }
         std::string shown = describeDateValue(cur);
@@ -399,7 +400,10 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, openui::Session& 
         bool hasRules = rulesProp && !rulesProp->isNull();
         if (stored.isNull() && !name.empty() && (defProp || hasRules)) { // hydrate, so the form and its rules see it
             stored = toStored(defProp ? toList(*defProp) : std::vector<std::string>{});
-            session.setFormField(enclosingForm, name, stored, compType, hasRules ? *rulesProp : openui::Value::makeNull());
+            // Mid-stream the default may be cut off (["te), so only show it until the stream ends.
+            if (!session.isStreaming()) {
+                session.setFormField(enclosingForm, name, stored, compType, hasRules ? *rulesProp : openui::Value::makeNull());
+            }
         }
         std::vector<std::string> sel = toList(stored);
         if (!multiple && sel.size() > 1) sel.resize(1);

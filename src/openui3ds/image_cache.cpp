@@ -155,7 +155,8 @@ const ImageCache::Image& ImageCache::request(const std::string& src) {
         fail(e, "No image source");
     } else if (isNetworkSource(src)) {
         e.isNetwork = true;
-        e.queued = true;
+        if (networkEnabled_) e.queued = true;
+        else fail(e, "Network disabled");
     } else if (startsWith(src, "data:")) {
         if (decodeDataUri(src, e.bytes)) e.needsDecode = true;
         else fail(e, "Bad data: URI");

@@ -43,7 +43,7 @@ HEADERS := $(wildcard include/*/*.hpp src/*/*.hpp app/*.hpp third_party/*/*.h)
 
 CORE_OBJS := $(patsubst src/openui/%.cpp,$(BUILD)/core_%.o,$(CORE_SRCS))
 
-.PHONY: all test sim lib clean render-check render-fuzz
+.PHONY: all test sim lib clean render-check render-fuzz stream-render differential
 
 all: lib test sim
 
@@ -71,6 +71,17 @@ sim: $(BUILD)/openui3ds_sim
 $(BUILD)/openui3ds_sim: $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp $(HEADERS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) $(SDL2_CFLAGS) $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp $(SDL2_LIBS) -lcurl -o $@
 
+# Stream every demo and example through the renderer (1 byte at a time and in random chunks)
+# and check the final frame matches a one-shot render, draw call for draw call.
+STREAM_RENDER_SRCS := $(filter-out src/openui3ds/sdl2_canvas.cpp src/openui3ds/voice.cpp src/openui3ds/hardware.cpp \
+	src/openui3ds/oauth.cpp src/openui3ds/llm_host.cpp,$(RENDER_SRCS)) tests/test_render_stream.cpp
+
+$(BUILD)/test_render_stream: $(CORE_OBJS) $(STREAM_RENDER_SRCS) $(HEADERS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(CORE_OBJS) $(STREAM_RENDER_SRCS) -lcurl -o $@
+
+stream-render: $(BUILD)/test_render_stream
+	./$(BUILD)/test_render_stream
+
 # Render every built-in demo and examples/*.oui headless; fails on errors or undrawable components
 # (tests/render/all-components.oui uses every component in the library at least once)
 render-check: $(BUILD)/openui3ds_sim
@@ -87,6 +98,13 @@ render-fuzz: $(BUILD)/test_conformance $(BUILD)/openui3ds_sim
 	rm -rf $(BUILD)/fuzz
 	OPENUI_FUZZ_ITERS=$(FUZZ_ITERS) OPENUI_FUZZ_DUMP=$(BUILD)/fuzz ./$(BUILD)/test_conformance $(FIXTURES) > /dev/null
 	SDL_VIDEODRIVER=dummy ./$(BUILD)/openui3ds_sim --render-dir $(BUILD)/fuzz
+
+# Compare libopenui with the official @openuidev/lang-core on ~15,000 generated programs:
+# every prefix of every fixture program, random chunkings and mutations. Needs Node. Fails on
+# a difference not listed in tools/differential/known-differences.txt (FIXTURES at b8aa798).
+differential: $(BUILD)/test_conformance
+	cd tools/differential && npm ci --silent && node oracle.mjs "$(abspath $(FIXTURES))" "$(abspath $(BUILD))/differential.jsonl"
+	./$(BUILD)/test_conformance $(FIXTURES) --differential $(BUILD)/differential.jsonl tools/differential/known-differences.txt
 
 clean:
 	rm -rf $(BUILD)

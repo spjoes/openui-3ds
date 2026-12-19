@@ -521,8 +521,13 @@ void Renderer::renderInspector(Canvas& canvas, openui::Session& session) {
         canvas.drawText(12, y, 0.38f, theme_.textMuted, "(no reactive state variables)", 0.0f);
         y += 12.0f;
     } else {
-        for (const auto& kv : session.stateStore()) {
-            std::string line = kv.first + " = " + kv.second.toJson();
+        // Sorted by name: the store's own order depends on how the program arrived, so a
+        // streamed program would list its variables differently from the same one parsed at once.
+        std::vector<const std::pair<const std::string, openui::Value>*> vars;
+        for (const auto& kv : session.stateStore()) vars.push_back(&kv);
+        std::sort(vars.begin(), vars.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+        for (const auto* kv : vars) {
+            std::string line = kv->first + " = " + kv->second.toJson();
             canvas.drawText(12, y, 0.38f, theme_.success, truncateText(canvas, line, 0.38f, w - 8), 0.0f);
             y += 11.0f;
         }
