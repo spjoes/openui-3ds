@@ -117,7 +117,7 @@ const topCtx = topCanvas.getContext('2d');
 const bottomCtx = bottomCanvas.getContext('2d');
 const eyeCanvas = new OffscreenCanvas(TOP.w, TOP.h);
 const eyeCtx = eyeCanvas.getContext('2d');
-let mode3d = 'wiggle';
+let mode3d = 'anaglyph';
 let depth = 0;          // 3D slider, 0..1
 let shown = false;
 
