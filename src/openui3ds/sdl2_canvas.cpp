@@ -1,6 +1,7 @@
 #include "openui3ds/sdl2_canvas.hpp"
 
 #ifndef __3DS__
+#include <cstring>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -130,7 +131,11 @@ bool SDL2Canvas::init() {
                                winW, winH, SDL_WINDOW_SHOWN);
     if (!window_) return false;
 
-    renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    // Headless runs (CI, render-check) have no display to sync to, and SDL would sleep
+    // through every present to fake one.
+    const char* driver = SDL_GetCurrentVideoDriver();
+    bool headless = driver && std::strcmp(driver, "dummy") == 0;
+    renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | (headless ? 0 : SDL_RENDERER_PRESENTVSYNC));
     if (!renderer_) {
         renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
     }

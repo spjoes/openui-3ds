@@ -11,28 +11,32 @@ Generative UI on a 2011 handheld. Ask a model a question and the answer streams 
 How the repo maps to the Renderer criteria, and how to check each claim.
 
 **Spec coverage**
-- All **59/59** official OpenUI 1.0 conformance fixtures and all **12/12** level 2 interaction cases pass, run against the upstream `spec/fixtures/1.0` on every push (`tests/test_conformance.cpp`).
+- All **59/59** official OpenUI 1.0 conformance cases pass at level 1 and all **12/12** interaction cases at level 2, run against the upstream `spec/fixtures/1.0` on every push (`tests/test_conformance.cpp`).
+- The runner applies every rule in the fixtures README: `root`, `errors` (as a multiset), `errorObjects`, `unresolved`, `orphans`, `incomplete`, exact `state`, editing `statements`, a serialize-and-reparse check for `*-roundtrip-*` cases, and for level 2 the host events, final state and tool calls.
 - All **90** components render natively, including every component in the official `openuiLibrary`, registered with the official signatures so the standard system prompt works unchanged.
 - The full language: all 14 `@` built-ins, `$state` and two-way `$binding`s, forms with all 9 validation rules, `Query`/`Mutation` tools, actions, and incremental edits (patches).
 
 **Streaming quality**
-- The streaming parser closes unfinished brackets and strings as tokens arrive, so the UI draws on every frame mid-stream. It re-parses only the statement that changed. The streaming fixtures check that a streamed result equals a batch parse.
+- The streaming parser closes unfinished brackets and strings as tokens arrive, so the UI draws on every frame mid-stream. It re-parses only the statement that changed.
+- Streaming equals parsing (spec section 4) is tested on every case, not just the streaming ones: the streaming cases are also checked as a batch parse, and every other case is streamed one character at a time, with each partial frame evaluated, and must give the same result.
 - The 3DS streams over its own Wi-Fi with HTTPS straight from the model's API (OpenAI, ChatGPT sign-in, OpenRouter, Groq, Gemini or Ollama). There's no relay server, and patches update a UI that's already on screen.
-- Images download and decode in the background while the page keeps streaming.
+- Images download without blocking (curl's multi interface) and decode one per frame, so the page keeps streaming while they load.
 
 **Code quality**
 - `libopenui` is platform-independent C++17. The 3DS renderer is split by component family, and one codebase builds both the `.3dsx` and an SDL2 simulator.
 - CI on every push:
   - builds the `.3dsx` with devkitARM
-  - runs the unit and conformance suites
+  - runs the unit and conformance suites, and again under ASan and UBSan
   - renders every demo, example and all 90 components headless (`make -f Makefile.host render-check`)
-- 0 compiler warnings. The test suite is clean under ASan and UBSan.
+  - fuzzes the pipeline: thousands of malformed programs (cut short, spliced, with stray tokens and bad UTF-8) streamed through parsing, evaluation, edits and rendering, because generated content must never crash the host (spec section 10; `make -f Makefile.host render-fuzz`)
+- 0 compiler warnings.
 - Per-frame caches keep layout and text measurement cheap on the 3DS's 268 MHz CPU.
 
 ```sh
 git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
 make -f Makefile.host all && ./build/test_conformance /tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host render-check
+make -f Makefile.host render-fuzz FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
 ```
 
 Native C++17 [OpenUI Lang 1.0](https://github.com/thesysdev/openui) parser, runtime, and Citro2D renderer for the Nintendo 3DS. No browser, WebView, or JavaScript engine. Built for the [Burn the Chat](https://www.burnthechat.com/) Renderer track.
@@ -94,6 +98,8 @@ Each one has a native renderer. Some work differently on two small screens:
 ## Running on a 3DS or Emulator
 
 Download `openui3ds.3dsx` from the [latest release](https://github.com/spjoes/openui-3ds/releases/latest) (or the `openui3ds-homebrew` artifact of any [GitHub Actions run](https://github.com/spjoes/openui-3ds/actions)), then copy it to `/3ds/openui3ds/openui3ds.3dsx` on your SD card or open it in Azahar / Citra.
+
+The first launch shows a setup wizard; tap **Skip setup** to go straight to the 7 built-in demos. They stream offline, so you can try everything with no API key or network: press L/R to switch demos and X to replay a stream. For more pages, unzip `openui3ds-examples.zip` from the same release into `/3ds/openui3ds/` on the SD card (in Azahar: its `sdmc` folder); the files show up as extra demos after the built-in ones.
 
 To build `.3dsx` locally, install [devkitPro](https://devkitpro.org/wiki/Getting_Started) (`3ds-dev` and `3ds-curl`) and run:
 

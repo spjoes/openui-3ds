@@ -687,3 +687,92 @@ std::string mergeStatements(const std::string& currentSource, const std::string&
 }
 
 } // namespace openui
+
+namespace openui {
+
+// spec/language.md section 9.2
+namespace {
+
+struct TreeWriter {
+    const LibrarySpec& lib;
+    std::vector<std::string> statements; // children before parents
+    std::set<std::string> emitted;
+
+    std::string value(const Value& v, const std::string& enclosingId) {
+        switch (v.kind) {
+            case ValueKind::Null:
+            case ValueKind::Unresolved: return "null";
+            case ValueKind::Bool: return v.boolVal ? "true" : "false";
+            case ValueKind::Number: return jsNumberToString(v.numVal);
+            case ValueKind::String: return escapeJsonString(v.strVal);
+            case ValueKind::Binding: return v.bindVal ? v.bindVal->stateName : "null";
+            case ValueKind::Array: {
+                std::string out = "[";
+                for (size_t i = 0; v.arrVal && i < v.arrVal->size(); ++i)
+                    out += (i ? ", " : "") + value((*v.arrVal)[i], enclosingId);
+                return out + "]";
+            }
+            case ValueKind::Object: {
+                std::string out = "{";
+                for (size_t i = 0; v.objVal && i < v.objVal->size(); ++i)
+                    out += (i ? ", " : "") + (*v.objVal)[i].first + ": " + value((*v.objVal)[i].second, enclosingId);
+                return out + "}";
+            }
+            case ValueKind::Action: {
+                if (!v.actVal) return "null";
+                auto one = [&](const ActionCall& a) {
+                    std::string s = "@" + a.name + "(";
+                    for (size_t i = 0; i < a.args.size(); ++i) s += (i ? ", " : "") + value(a.args[i], enclosingId);
+                    return s + ")";
+                };
+                if (v.actVal->actions.size() == 1) return one(v.actVal->actions[0]);
+                std::string out = "Action([";
+                for (size_t i = 0; i < v.actVal->actions.size(); ++i) out += (i ? ", " : "") + one(v.actVal->actions[i]);
+                return out + "])";
+            }
+            case ValueKind::Component: {
+                if (!v.compVal) return "null";
+                const ComponentInstance& ci = *v.compVal;
+                // A component from another statement is written as that statement and referenced
+                // by name; one written inline in the enclosing statement stays inline.
+                if (ci.statementId.empty() || ci.statementId == enclosingId) return call(ci, enclosingId);
+                if (emitted.insert(ci.statementId).second)
+                    statements.push_back(ci.statementId + " = " + call(ci, ci.statementId));
+                return ci.statementId;
+            }
+        }
+        return "null";
+    }
+
+    std::string call(const ComponentInstance& ci, const std::string& id) {
+        std::vector<std::string> args;
+        if (const ComponentSchema* schema = lib.findComponent(ci.type)) {
+            for (const auto& ps : schema->props) {
+                auto it = std::find_if(ci.props.begin(), ci.props.end(), [&](const auto& kv) { return kv.first == ps.name; });
+                args.push_back(it == ci.props.end() ? "null" : value(it->second, id));
+            }
+            while (!args.empty() && args.back() == "null" && !schema->props[args.size() - 1].required) args.pop_back();
+        } else {
+            for (const auto& kv : ci.props) args.push_back(value(kv.second, id));
+        }
+        std::string out = ci.type + "(";
+        for (size_t i = 0; i < args.size(); ++i) out += (i ? ", " : "") + args[i];
+        return out + ")";
+    }
+};
+
+} // namespace
+
+std::string serializeTree(const Value& root, const LibrarySpec& lib,
+                          const std::vector<std::pair<std::string, Value>>& stateDefaults) {
+    if (!root.isComponent()) return "";
+    TreeWriter w{lib, {}, {}};
+    std::string rootId = root.compVal->statementId.empty() ? "root" : root.compVal->statementId;
+    w.emitted.insert(rootId);
+    std::string out = rootId + " = " + w.call(*root.compVal, rootId);
+    for (const auto& s : w.statements) out += "\n" + s;
+    for (const auto& kv : stateDefaults) out += "\n" + kv.first + " = " + w.value(kv.second, "");
+    return out;
+}
+
+} // namespace openui

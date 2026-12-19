@@ -21,6 +21,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcurl4-openssl-dev
       - name: Render every demo, example and component headless
         run: make -f Makefile.host CXX=g++ render-check
+      - name: Render fuzzed malformed programs headless
+        run: make -f Makefile.host CXX=g++ render-fuzz FIXTURES=/tmp/openui-spec/spec/fixtures/1.0 FUZZ_ITERS=400
+      - name: Conformance and fuzzing under AddressSanitizer and UBSan
+        run: |
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Iinclude -I. \
+            src/openui/*.cpp src/openui3ds/normalize.cpp src/openui3ds/markdown.cpp tests/test_conformance.cpp -o build/test_asan
+          OPENUI_FUZZ_ITERS=20000 ./build/test_asan /tmp/openui-spec/spec/fixtures/1.0
 
   build-3dsx:
     runs-on: ubuntu-latest

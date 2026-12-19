@@ -13,6 +13,8 @@
 #include "openui3ds/sdl2_canvas.hpp"
 #endif
 
+#include <iterator>
+#include <filesystem>
 #include <dirent.h>
 
 #include <algorithm>
@@ -71,7 +73,7 @@ static void appendExampleFiles(std::vector<DemoProgram>& demos, const std::strin
 
 int main(int argc, char** argv) {
     // Desktop flags: --demo <n|name>, --file <program.oui>, --inspector, --setup [step], --voice,
-    //                --screenshot <out.bmp>, --shot-delay <ms>, --check-all,
+    //                --screenshot <out.bmp>, --shot-delay <ms>, --check-all, --render-dir <dir>,
     //                --record <dir> <ms> (stream the demo and save a BMP every 50 ms, for GIFs),
     //                --taps "x,y;x,y" (tap the touchscreen at these points before the screenshot)
     std::string argDemo, argFile, argShot, argRecordDir;
@@ -79,6 +81,7 @@ int main(int argc, char** argv) {
     int argRecordMs = 0;
     std::vector<std::pair<float, float>> argTaps;
     bool argCheckAll = false;
+    std::string argRenderDir;
     bool argInspector = false;
     bool argVoice = false;
     int argSetup = -1;
@@ -102,6 +105,7 @@ int main(int argc, char** argv) {
         }
         else if (a == "--inspector") argInspector = true;
         else if (a == "--check-all") argCheckAll = true;
+        else if (a == "--render-dir" && i + 1 < argc) argRenderDir = argv[++i];
         else if (a == "--voice") argVoice = true;
         else if (a == "--setup") {
             argSetup = 0;
@@ -467,6 +471,34 @@ int main(int argc, char** argv) {
         canvas.shutdown();
         HttpStreamClient::shutdownNetwork();
         return failed ? 1 : 0;
+    }
+    // --render-dir: stream every .oui in a folder 16 bytes at a time, drawing a frame after
+    // each chunk, on both screens and in both bottom-screen modes. Used by render-fuzz to show
+    // that malformed programs can't crash the renderer (spec section 10).
+    if (!argRenderDir.empty()) {
+        size_t count = 0;
+        for (const auto& e : std::filesystem::directory_iterator(argRenderDir)) {
+            if (e.path().extension() != ".oui") continue;
+            std::ifstream in(e.path(), std::ios::binary);
+            std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            session.reset();
+            for (size_t pos = 0; pos < src.size(); pos += 16) {
+                session.pushChunk(src.substr(pos, 16));
+                renderer.renderFrame(canvas, session, 1.0f);
+            }
+            session.finishStream();
+            renderer.renderFrame(canvas, session, 1.0f);
+            renderer.cycleBottomMode();
+            renderer.renderFrame(canvas, session, 1.0f);
+            renderer.cycleBottomMode();
+            ++count;
+        }
+        std::printf("render-dir: %zu programs rendered\n", count);
+        renderer.releaseResources(canvas);
+        hardware.shutdown();
+        canvas.shutdown();
+        HttpStreamClient::shutdownNetwork();
+        return 0;
     }
 #else
     (void)argCheckAll;

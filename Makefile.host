@@ -43,7 +43,7 @@ HEADERS := $(wildcard include/*/*.hpp src/*/*.hpp app/*.hpp third_party/*/*.h)
 
 CORE_OBJS := $(patsubst src/openui/%.cpp,$(BUILD)/core_%.o,$(CORE_SRCS))
 
-.PHONY: all test sim lib clean render-check
+.PHONY: all test sim lib clean render-check render-fuzz
 
 all: lib test sim
 
@@ -78,6 +78,15 @@ render-check: $(BUILD)/openui3ds_sim
 	@for f in tests/render/*.oui; do \
 		SDL_VIDEODRIVER=dummy ./$(BUILD)/openui3ds_sim --file $$f --screenshot $(BUILD)/render-check.bmp || exit 1; \
 	done
+
+# Render the fuzzer's malformed programs (spec section 10: content must not crash the host).
+# FIXTURES points at spec/fixtures/1.0; FUZZ_ITERS sets how many programs.
+FIXTURES   ?= ../openui/spec/fixtures/1.0
+FUZZ_ITERS ?= 1500
+render-fuzz: $(BUILD)/test_conformance $(BUILD)/openui3ds_sim
+	rm -rf $(BUILD)/fuzz
+	OPENUI_FUZZ_ITERS=$(FUZZ_ITERS) OPENUI_FUZZ_DUMP=$(BUILD)/fuzz ./$(BUILD)/test_conformance $(FIXTURES) > /dev/null
+	SDL_VIDEODRIVER=dummy ./$(BUILD)/openui3ds_sim --render-dir $(BUILD)/fuzz
 
 clean:
 	rm -rf $(BUILD)

@@ -154,7 +154,27 @@ public:
         }
         evaluatingDefaults_ = false;
         defaultsSoFar_ = nullptr;
+
+        // An undeclared $name is declared automatically with the default null (spec 5.1),
+        // wherever it appears. While streaming, the statement still being written is
+        // skipped, since its last $name may be only partly typed.
+        for (const auto& id : ctx_.program->statementOrder) {
+            auto it = ctx_.program->statements.find(id);
+            if (it == ctx_.program->statements.end()) continue;
+            if (ctx_.isStreaming && it->second.fromPending) continue;
+            collectStateRefs(it->second.expr, defaults);
+        }
         return defaults;
+    }
+
+    static void collectStateRefs(const ExprPtr& e, std::unordered_map<std::string, Value>& out) {
+        if (!e) return;
+        if (e->kind == ExprKind::StateRef || e->kind == ExprKind::BindingAssign) out.try_emplace(e->strVal, Value::makeNull());
+        for (const auto& a : e->args) collectStateRefs(a, out);
+        for (const auto& kv : e->entries) collectStateRefs(kv.second, out);
+        collectStateRefs(e->left, out);
+        collectStateRefs(e->right, out);
+        collectStateRefs(e->third, out);
     }
 
     Value evalEntry() {

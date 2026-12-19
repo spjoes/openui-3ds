@@ -12,6 +12,8 @@
 #include <cctype>
 #include <filesystem>
 #include <map>
+#include <random>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -684,6 +686,191 @@ static bool runInteractionCase(const fs::path& caseDir, const LibrarySpec& lib, 
     return ok;
 }
 
+static std::string fieldStr(const Value& obj, const char* key) {
+    const Value* f = obj.getField(key);
+    return f && f->isString() ? f->strVal : "";
+}
+
+static std::set<std::string> stringSet(const Value* arr) {
+    std::set<std::string> out;
+    if (arr && arr->isArray() && arr->arrVal)
+        for (const auto& x : *arr->arrVal) out.insert(x.strVal);
+    return out;
+}
+
+static std::string joinSet(const std::set<std::string>& s) {
+    std::string out = "[";
+    for (const auto& x : s) out += (out.size() > 1 ? ", " : "") + x;
+    return out + "]";
+}
+
+// Compares one parsed program against expected.json using the rules in
+// spec/fixtures/1.0/README.md. Returns "" on a match, otherwise what differed.
+static std::string checkProgram(const Program& prog, const LibrarySpec& lib, const Value& expected,
+                                const std::string& mergedText, const std::string& caseName) {
+    EvalResult er = evaluateProgram({&prog, &lib, nullptr, nullptr, nullptr, false});
+    std::string reason;
+
+    Value gotRoot;
+    parseJson(er.root.toConformanceJson(), gotRoot);
+    if (const Value* expRoot = expected.getField("root"); expRoot && !jsonValuesEqual(gotRoot, *expRoot))
+        reason += "root mismatch:\n    got: " + gotRoot.toJson() + "\n    exp: " + expRoot->toJson() + "\n";
+
+    // *-roundtrip-* cases: serialize the rendered tree, parse it again, expect the same root.
+    if (caseName.find("-roundtrip-") != std::string::npos) {
+        std::string text = serializeTree(er.root, lib);
+        Program again = parseProgram(text, lib, false);
+        EvalResult er2 = evaluateProgram({&again, &lib, nullptr, nullptr, nullptr, false});
+        Value root2;
+        parseJson(er2.root.toConformanceJson(), root2);
+        if (!jsonValuesEqual(root2, gotRoot)) reason += "roundtrip changed root; serialized as:\n" + text + "\n";
+    }
+
+    if (const Value* e = expected.getField("unresolved"); e && stringSet(e) != er.unresolved)
+        reason += "unresolved: got " + joinSet(er.unresolved) + ", expected " + joinSet(stringSet(e)) + "\n";
+    if (const Value* e = expected.getField("orphans"); e && stringSet(e) != er.orphans)
+        reason += "orphans: got " + joinSet(er.orphans) + ", expected " + joinSet(stringSet(e)) + "\n";
+    if (const Value* e = expected.getField("incomplete"); e && e->toBoolean() != er.incomplete)
+        reason += std::string("incomplete: got ") + (er.incomplete ? "true" : "false") + "\n";
+
+    // errors: a multiset of { code, statementId }; an entry without statementId matches any.
+    if (const Value* expErrs = expected.getField("errors"); expErrs && expErrs->isArray() && expErrs->arrVal) {
+        std::vector<OpenUIError> remaining = er.errors;
+        for (const auto& ee : *expErrs->arrVal) {
+            std::string code = fieldStr(ee, "code");
+            const Value* stmt = ee.getField("statementId");
+            bool anyStmt = !stmt || stmt->isNull();
+            auto it = std::find_if(remaining.begin(), remaining.end(), [&](const OpenUIError& g) {
+                return g.code == code && (anyStmt || g.statementId == stmt->strVal);
+            });
+            if (it == remaining.end()) reason += "missing error: " + ee.toJson() + "\n";
+            else remaining.erase(it);
+        }
+        for (const auto& g : remaining) reason += "unexpected error: " + g.code + " (" + g.statementId + ")\n";
+    }
+
+    // errorObjects: only the listed structural keys are compared.
+    if (const Value* objs = expected.getField("errorObjects"); objs && objs->isArray() && objs->arrVal) {
+        std::vector<const OpenUIError*> pool;
+        for (const auto& g : er.errors) pool.push_back(&g);
+        for (const auto& eo : *objs->arrVal) {
+            auto matches = [&](const OpenUIError* g) {
+                if (!eo.isObject() || !eo.objVal) return false;
+                for (const auto& kv : *eo.objVal) {
+                    const std::string& k = kv.first;
+                    std::string got = k == "source" ? g->source : k == "code" ? g->code
+                                    : k == "statementId" ? g->statementId : k == "component" ? g->component
+                                    : k == "path" ? g->path : std::string("\x01");
+                    if (kv.second.isNull() ? !got.empty() : got != kv.second.strVal) return false;
+                }
+                return true;
+            };
+            auto it = std::find_if(pool.begin(), pool.end(), matches);
+            if (it == pool.end()) {
+                reason += "no error matches " + eo.toJson() + "; got:";
+                for (const auto& g : er.errors)
+                    reason += " {" + g.source + " " + g.code + " " + g.statementId + " " + g.component + " " + g.path + "}";
+                reason += "\n";
+            } else {
+                pool.erase(it);
+            }
+        }
+    }
+
+    // state: the state defaults after the stream ends, matched exactly.
+    if (const Value* expState = expected.getField("state"); expState && expState->isObject() && expState->objVal) {
+        std::set<std::string> expKeys;
+        for (const auto& kv : *expState->objVal) {
+            expKeys.insert(kv.first);
+            auto it = er.stateDefaults.find(kv.first);
+            Value got = it == er.stateDefaults.end() ? Value() : toJsonValue(it->second);
+            if (it == er.stateDefaults.end()) reason += "state " + kv.first + ": missing\n";
+            else if (!jsonValuesEqual(got, kv.second))
+                reason += "state " + kv.first + ": got " + got.toJson() + ", expected " + kv.second.toJson() + "\n";
+        }
+        for (const auto& kv : er.stateDefaults)
+            if (!expKeys.count(kv.first)) reason += "state " + kv.first + ": not expected\n";
+    }
+
+    // statements (editing cases): each line of the merged text starting with `name =` at column 0.
+    if (const Value* expStmts = expected.getField("statements"); expStmts && expStmts->isArray() && expStmts->arrVal) {
+        std::vector<std::string> got;
+        std::istringstream lines(mergedText);
+        for (std::string line; std::getline(lines, line);) {
+            size_t n = 0;
+            while (n < line.size() && (std::isalnum(static_cast<unsigned char>(line[n])) || line[n] == '_' || line[n] == '$')) ++n;
+            size_t eq = line.find_first_not_of(' ', n);
+            if (n > 0 && eq != std::string::npos && line[eq] == '=' && (eq + 1 >= line.size() || line[eq + 1] != '='))
+                got.push_back(line.substr(0, n));
+        }
+        std::vector<std::string> exp;
+        for (const auto& x : *expStmts->arrVal) exp.push_back(x.strVal);
+        if (got != exp) {
+            reason += "statements: got";
+            for (const auto& x : got) reason += " " + x;
+            reason += "; expected";
+            for (const auto& x : exp) reason += " " + x;
+            reason += "\n";
+        }
+    }
+    return reason;
+}
+
+// Spec section 10: generated content must never crash the host. Feeds mangled programs
+// (cut, spliced, with random tokens dropped in) through the whole 3DS pipeline: streaming in
+// random chunk sizes, evaluation, edits and normalization. Fixed seed, so failures repeat.
+// OPENUI_FUZZ_ITERS sets the number of programs (default 3000). OPENUI_FUZZ_DUMP names a
+// folder to also write them to, for the renderer (make render-fuzz).
+static void fuzzPipeline(const fs::path& fixturesRoot) {
+    std::vector<std::string> corpus;
+    for (const fs::path& dir : {fixturesRoot, fs::path("examples"), fs::path("tests/render")}) {
+        if (!fs::exists(dir)) continue;
+        for (const auto& e : fs::recursive_directory_iterator(dir)) {
+            std::string ext = e.path().extension().string();
+            if (ext == ".oui") corpus.push_back(readFile(e.path()));
+        }
+    }
+    if (corpus.empty()) return;
+    static const char* tokens[] = {"(", ")", "[", "]", "{", "}", ",", ":", "\"", "'", "\\", "\n", "=", "==",
+                                   "?", "@", "$", ".", "-", "!", "&&", "||", "null", "root = ", "Card(",
+                                   "@Each(", "@Set(", "Query(", "Mutation(", "Action([", "\xF0\x9F", "\xC3",
+                                   "1e308", "-0", "$x = ", "```", "\"\\u", "@Run(", "x.y.z", "[0]"};
+    const char* env = std::getenv("OPENUI_FUZZ_ITERS");
+    int iters = env ? std::atoi(env) : 3000;
+    const char* dump = std::getenv("OPENUI_FUZZ_DUMP");
+    if (dump) fs::create_directories(dump);
+    std::mt19937 rng(20261218);
+    auto pick = [&](size_t n) { return n ? static_cast<size_t>(rng() % n) : 0; };
+    LibrarySpec lib = createStandard3DSLibrary();
+
+    for (int i = 0; i < iters; ++i) {
+        std::string src = corpus[pick(corpus.size())];
+        for (int m = 0, edits = 1 + static_cast<int>(pick(6)); m < edits && !src.empty(); ++m) {
+            size_t at = pick(src.size() + 1);
+            switch (pick(5)) {
+                case 0: src.erase(at, pick(40)); break;                                       // drop a range
+                case 1: src.insert(at, tokens[pick(std::size(tokens))]); break;                // insert a token
+                case 2: src.resize(at); break;                                                // cut short
+                case 3: { const std::string& o = corpus[pick(corpus.size())];                // splice another program
+                          size_t from = pick(o.size()); src.insert(at, o.substr(from, pick(200))); break; }
+                case 4: src[at < src.size() ? at : 0] = static_cast<char>(rng()); break;      // flip a byte
+            }
+        }
+        if (dump) std::ofstream(fs::path(dump) / ("fuzz" + std::to_string(i) + ".oui"), std::ios::binary) << src;
+        Session session(lib);
+        for (size_t pos = 0; pos < src.size();) {
+            size_t n = 1 + pick(24);
+            session.pushChunk(src.substr(pos, n));
+            openui3ds::normalizeTree(session.rootTree());
+            pos += n;
+        }
+        session.finishStream();
+        session.applyPatch(corpus[pick(corpus.size())].substr(0, pick(300)));
+        openui3ds::normalizeTree(session.rootTree());
+    }
+    std::cout << "[Fuzz] " << iters << " mangled programs through stream, evaluate, edit and normalize: no crash\n";
+}
+
 int main(int argc, char** argv) {
     runUnitTests();
     runNormalizeTests();
@@ -784,12 +971,12 @@ int main(int argc, char** argv) {
             bool isStreamingCase = fs::exists(caseDir / "chunks.json");
             bool isEditingCase = fs::exists(caseDir / "patch.oui");
             std::string mergedText;
+            std::string joined;
 
             if (isStreamingCase) {
                 Value chunksVal;
                 parseJson(readFile(caseDir / "chunks.json"), chunksVal);
                 StreamingParser sp(lib);
-                std::string joined;
                 if (chunksVal.isArray() && chunksVal.arrVal) {
                     for (const auto& ch : *chunksVal.arrVal) {
                         sp.push(ch.strVal);
@@ -807,75 +994,29 @@ int main(int argc, char** argv) {
                 continue;
             }
 
-            EvalResult er = evaluateProgram({&prog, &lib, nullptr, nullptr, nullptr, false});
-
             bool ok = true;
             std::string reason;
-
-            if (const Value* expRoot = expected.getField("root")) {
-                Value gotRootJson;
-                parseJson(er.root.toConformanceJson(), gotRootJson);
-                if (!jsonValuesEqual(gotRootJson, *expRoot)) {
+            auto check = [&](const Program& p, const std::string& label) {
+                std::string why = checkProgram(p, lib, expected, mergedText, caseName);
+                if (!why.empty()) {
                     ok = false;
-                    reason += "root mismatch:\n    got: " + er.root.toConformanceJson() +
-                              "\n    exp: " + expRoot->toJson() + "\n";
+                    reason += label + why;
                 }
-            }
-
-            if (const Value* expUnres = expected.getField("unresolved")) {
-                std::set<std::string> expSet;
-                if (expUnres->isArray() && expUnres->arrVal) {
-                    for (const auto& x : *expUnres->arrVal) expSet.insert(x.strVal);
+            };
+            check(prog, isStreamingCase ? "[streamed] " : "");
+            // Streaming equals parsing (language.md section 4): the joined chunks parsed in
+            // one go must give the same result.
+            if (isStreamingCase) check(parseProgram(joined, lib, false), "[batch] ");
+            // The same rule for every other program case, in the worst case for a parser:
+            // one character per chunk, with each partial frame evaluated as a renderer would.
+            if (!isStreamingCase && !isEditingCase) {
+                std::string text = readFile(caseDir / "input.oui");
+                StreamingParser sp(lib);
+                for (char c : text) {
+                    Program frame = sp.push(std::string(1, c));
+                    evaluateProgram({&frame, &lib, nullptr, nullptr, nullptr, true});
                 }
-                if (er.unresolved != expSet) {
-                    ok = false;
-                    reason += "unresolved mismatch\n";
-                }
-            }
-
-            if (const Value* expOrph = expected.getField("orphans")) {
-                std::set<std::string> expSet;
-                if (expOrph->isArray() && expOrph->arrVal) {
-                    for (const auto& x : *expOrph->arrVal) expSet.insert(x.strVal);
-                }
-                if (er.orphans != expSet) {
-                    ok = false;
-                    reason += "orphans mismatch\n";
-                }
-            }
-
-            if (const Value* expInc = expected.getField("incomplete")) {
-                if (er.incomplete != expInc->toBoolean()) {
-                    ok = false;
-                    reason += "incomplete mismatch\n";
-                }
-            }
-
-            // Errors compare as a multiset of code plus optional statementId
-            if (const Value* expErrs = expected.getField("errors")) {
-                if (expErrs->isArray() && expErrs->arrVal) {
-                    std::vector<OpenUIError> remaining = er.errors;
-                    for (const auto& ee : *expErrs->arrVal) {
-                        std::string eCode = ee.getField("code") ? ee.getField("code")->strVal : "";
-                        bool hasStmt = ee.getField("statementId") && !ee.getField("statementId")->isNull();
-                        std::string eStmt = hasStmt ? ee.getField("statementId")->strVal : "";
-                        auto it = std::find_if(remaining.begin(), remaining.end(), [&](const OpenUIError& g) {
-                            if (g.code != eCode) return false;
-                            if (hasStmt && g.statementId != eStmt) return false;
-                            return true;
-                        });
-                        if (it == remaining.end()) {
-                            ok = false;
-                            reason += "missing expected error: " + eCode + " (" + eStmt + ")\n";
-                        } else {
-                            remaining.erase(it);
-                        }
-                    }
-                    if (!remaining.empty()) {
-                        ok = false;
-                        reason += "unexpected extra error: " + remaining[0].code + " (" + remaining[0].statementId + ")\n";
-                    }
-                }
+                check(sp.finish(), "[1-char chunks] ");
             }
 
             if (ok) {
@@ -896,6 +1037,8 @@ int main(int argc, char** argv) {
             }
         }
     }
+
+    fuzzPipeline(fixturesRoot);
 
     std::cout << "\n[Conformance Suite] Passed " << passed << " / " << total
               << " cases (" << failed << " failed)\n";

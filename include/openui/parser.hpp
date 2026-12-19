@@ -51,4 +51,10 @@ private:
 // (state declarations and statements used by Query/Mutation args are kept).
 std::string mergeStatements(const std::string& currentSource, const std::string& patchSource);
 
+// Writes a rendered tree back to OpenUI Lang (spec/language.md section 9.2): the entry
+// statement first, then every other named component, children before parents, then the
+// given state declarations.
+std::string serializeTree(const Value& root, const LibrarySpec& lib,
+                          const std::vector<std::pair<std::string, Value>>& stateDefaults = {});
+
 } // namespace openui
