@@ -32,12 +32,12 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 
 ### Streaming
 
-- The streaming parser closes unfinished brackets and strings as tokens arrive, so the UI is drawn on every frame mid-stream. Only the statement that changed is parsed again.
+- The streaming parser closes unfinished brackets and strings as tokens arrive, so the renderer draws the UI on every frame mid-stream. The parser re-parses only the statement that changed.
 - A render test checks that streaming doesn't change the final screen. It streams every demo, every example and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 24,633 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
 - Section 4 of the spec says streaming must give the same result as parsing. The conformance runner tests that on every case:
   - the streaming cases are also checked as a single batch parse
   - every other case is streamed one character at a time, with each partial frame evaluated, and must end with the same result
-- The 3DS streams over its own Wi-Fi, with HTTPS straight to the model's API: OpenAI, ChatGPT sign-in, OpenRouter, Groq, Gemini or Ollama. There's no relay server, and patches update a UI that's already on screen.
+- The 3DS streams over its own Wi-Fi, with HTTPS straight to the model's API: OpenAI, ChatGPT sign-in, OpenRouter, Groq, Gemini or Ollama. There's no relay server. Patches update a UI that's already on screen.
 - Images download without blocking, through curl's multi interface, and decode one per frame, so the page keeps streaming while they load.
 
 ### Code quality
@@ -48,16 +48,16 @@ This section maps the repo to the Renderer criteria and shows how to check each 
   - The other 2,379 are cut-off or mutated programs. [`tools/differential/known-differences.txt`](tools/differential/known-differences.txt) lists them, grouped by cause.
   - In 1,455 of them, `libopenui` follows the spec text where lang-core doesn't. The file quotes the spec section for each of those groups.
   - CI fails on any difference that isn't in the file.
-- CI on every push:
+- CI runs these steps on every push:
   - builds the `.3dsx` with devkitARM
   - runs the unit and conformance suites, then runs them again under ASan and UBSan
   - renders every demo, every example and all 90 components headless
   - runs the render test and the differential test above
-  - fuzzes the pipeline with thousands of malformed programs, which go through parsing, evaluation, edits and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
+  - fuzzes the pipeline with thousands of malformed programs. Each one goes through parsing, evaluation, edits and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
 - The build has no compiler warnings.
 - Per-frame caches keep layout and text measurement cheap on the 3DS's 268 MHz CPU.
 
-To run the same checks yourself:
+Run these commands to make the same checks yourself:
 
 ```sh
 git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec  # on Windows add -c core.autocrlf=false
@@ -65,14 +65,14 @@ make -f Makefile.host all && ./build/test_conformance /tmp/openui-spec/spec/fixt
 make -f Makefile.host render-check
 make -f Makefile.host stream-render
 make -f Makefile.host render-fuzz FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
-make -f Makefile.host differential FIXTURES=/tmp/openui-spec/spec/fixtures/1.0  # needs Node; the list matches the fixtures at b8aa798
+make -f Makefile.host differential FIXTURES=/tmp/openui-spec/spec/fixtures/1.0  # needs Node. The list matches the fixtures at b8aa798
 ```
 
 ## How the code is organized
 
 | Part | What it does |
 | --- | --- |
-| `libopenui`<br>`include/openui/`, `src/openui/` | The platform-independent language core: lexer, streaming parser (`autoClose`, statement caching, `mergeStatements`) and evaluator (all 14 `@` built-ins, ECMA-262 coercion, `$state`, forms and validation, `Query`/`Mutation`, error recovery). |
+| `libopenui`<br>`include/openui/`, `src/openui/` | The platform-independent language core: lexer, streaming parser (`autoClose`, statement caching, `mergeStatements`) and evaluator (all 14 `@` built-ins, ECMA-262 coercion, `$state`, forms and validation, `Query` and `Mutation`, error recovery). |
 | `libopenui3ds`<br>`include/openui3ds/`, `src/openui3ds/` | Layout and rendering for the 90 components. It targets Citro2D and Citro3D on the 3DS (`#ifdef __3DS__`) and an SDL2 dual-screen simulator on macOS and Linux. |
 | `app/` | The homebrew app: 7 built-in offline demos, a first-run setup wizard, voice prompts, streaming playback and direct HTTPS streaming from the model. |
 | `web/` | The browser demo, published to GitHub Pages by CI. |
@@ -120,7 +120,7 @@ Every component has a native renderer. These work differently on two small scree
 
 | Component | On the 3DS |
 | --- | --- |
-| `Image`, `ImageBlock`, `ImageGallery` | Downloaded over Wi-Fi in the background, or read from a `data:` URI or the SD card. They're decoded on the device with [stb_image](https://github.com/nothings/stb) and drawn as GPU textures. JPEG, PNG, GIF and BMP work; WebP and SVG don't. The alt text shows while an image loads or if it fails. |
+| `Image`, `ImageBlock`, `ImageGallery` | Downloaded over Wi-Fi in the background, or read from a `data:` URI or the SD card. They're decoded on the device with [stb_image](https://github.com/nothings/stb) and drawn as GPU textures. JPEG, PNG, GIF and BMP work. WebP and SVG don't. The alt text shows while an image loads or if it fails. |
 | `TextContent`, `MarkDownRenderer`, `Callout` | Markdown: headings, bullet and numbered lists, quotes, fenced code, tables, rules, and inline bold, italics, strikethrough, code and links. Links also become buttons on the touchscreen that show a QR code. |
 | `Modal` | Dims the page and shows a dialog in front of it, on the top screen in 3D and on the touchscreen with its controls. X or B closes it. |
 | `Carousel` | One slide at a time on the top screen, with arrows and position dots on the touchscreen. |
@@ -131,14 +131,14 @@ Every component has a native renderer. These work differently on two small scree
 | `EditableTable` | The table on the top screen, with edited cells in amber and the selected cell outlined. The touchscreen shows the same grid. Tap a cell to edit it with the software keyboard, or to cycle through a `select` column's options. Save Changes stores the `{id, values}[]` rows as the form field `name` and sends "Save Changes". Reset drops unsaved edits. |
 | `ScatterChart` | One color per series, dot size from `z`, and each series at its own 3D depth. |
 
-`make -f Makefile.host render-check` renders all of these headless with 3D on: every built-in demo, every file in `examples/`, [`tests/render/all-components.oui`](tests/render/all-components.oui) (which uses each component at least once), and the Markdown and image tests in `tests/render/`. It fails if a program has errors, if any component falls back to the unknown-component placeholder, or if an image from a file or `data:` URI doesn't decode. CI runs it on every push.
+`make -f Makefile.host render-check` renders all of these headless with 3D on. It renders every built-in demo, every file in `examples/`, and the Markdown and image tests in `tests/render/`. It also renders [`tests/render/all-components.oui`](tests/render/all-components.oui), a page that uses each component at least once. The check fails if a program has errors or if a component falls back to the unknown-component placeholder. It also fails if an image from a file or `data:` URI doesn't decode. CI runs it on every push.
 
 ## Using the 3DS hardware
 
 | Feature | How it works |
 | --- | --- |
 | Two screens | Components that show information render on the 400×240 top screen: `Header`, `Metric`, the charts, `Table`, `Text`, `Callout`, `CodeBlock` and `ProgressBar`. Controls go to the 320×240 touchscreen: `Form`, `Input`, `Select`, `Slider`, `Switch`, `Button` and the `Tabs` strip. A model can also place elements itself with `DualScreen(top, bottom)`. |
-| Stereoscopic 3D | The top screen is drawn once for each eye, with the depth scaled by the 3D slider (`osGet3DSliderState()`). Raised cards and charts also shift slightly as you tilt the console, using the accelerometer and gyroscope. |
+| Stereoscopic 3D | The renderer draws the top screen once for each eye. The 3D slider, read with `osGet3DSliderState()`, scales the depth. Raised cards and charts also shift slightly as you tilt the console, using the accelerometer and gyroscope. |
 | Hardware as a `Query` | `Query("3ds_hardware", {}, defaults, refreshSeconds)` returns the battery level, charging state, Wi-Fi bars, 3D slider position, accelerometer and gyroscope readings, and uptime, read through `ptmu`, `ac` and `hid`. |
 | Voice prompts | Tap **Mic** on the dock and speak. The app records 16 kHz audio from the microphone (`MICU`) and sends it as a WAV file to Groq's free `whisper-large-v3-turbo` transcription API, over the same HTTPS stack. You can edit the transcript before it goes to the model. |
 | Keyboard and links | Tapping an `Input` opens the system keyboard (`swkbd`). Tapping an `@OpenUrl` button, or a web citation from the model, shows a QR code on the top screen, with an option to open the 3DS browser. |
@@ -152,7 +152,7 @@ Every component has a native renderer. These work differently on two small scree
 
 The demos stream offline, so you can try everything with no API key or network. Press L and R to switch demos, and X to replay a stream.
 
-For more pages, unzip `openui3ds-examples.zip` from the same release into `/3ds/openui3ds/` on the SD card (in Azahar, its `sdmc` folder). The files show up as extra demos after the built-in ones.
+For more pages, unzip `openui3ds-examples.zip` from the same release into `/3ds/openui3ds/` on the SD card. In Azahar, use its `sdmc` folder. The files show up as extra demos after the built-in ones.
 
 ### Building the `.3dsx`
 
@@ -173,7 +173,7 @@ docker run --rm -v "$PWD":/src -w /src devkitpro/devkitarm:latest \
 
 ## Desktop simulator and tests
 
-The simulator runs on macOS and Linux and needs `clang++` (or `g++`), `SDL2` and `libcurl`.
+The simulator runs on macOS and Linux and needs `clang++` or `g++`, `SDL2`, and `libcurl`.
 
 ```bash
 make -f Makefile.host all
@@ -213,15 +213,15 @@ On first launch, a setup wizard walks you through connecting a model and, option
 
 ### Sign in with ChatGPT
 
-This needs no API key. Tap **Sign In** on the bottom dock. The 3DS starts an OAuth 2.0 PKCE (`S256`) sign-in, listens once for the callback on port `1455`, and shows a QR code on the top screen. On macOS the simulator opens your browser instead.
+This needs no API key. Tap **Sign In** on the bottom dock. The 3DS starts an OAuth 2.0 PKCE sign-in with the `S256` method. It listens once for the callback on port `1455` and shows a QR code on the top screen. On macOS the simulator opens your browser instead.
 
-Scan the code with your phone and approve. The 3DS then saves the access and refresh tokens to `sdmc:/3ds/openui3ds/config.json` (or `openui3ds_config.json` on desktop).
+Scan the code with your phone and approve. The 3DS then saves the access and refresh tokens to `sdmc:/3ds/openui3ds/config.json`. The simulator saves them to `openui3ds_config.json`.
 
-After signing in, tap **ChatGPT OK** to pick from the models on your account (`/v1/models`). Requests use the Responses API (`/v1/responses`) with `web_search` turned on.
+After signing in, tap **ChatGPT OK** to pick from the models that `/v1/models` lists for your account. Requests go to the Responses API at `/v1/responses`, with `web_search` turned on.
 
 ### API key or local Ollama
 
-Create `sdmc:/3ds/openui3ds/config.json` (or `openui3ds_config.json` on desktop), or set `OPENAI_API_KEY`:
+Create `sdmc:/3ds/openui3ds/config.json` with your endpoint, model and key, or set `OPENAI_API_KEY`. On desktop, name the file `openui3ds_config.json`. A config file looks like this:
 
 ```json
 {
@@ -241,17 +241,17 @@ Create a free key at [console.groq.com/keys](https://console.groq.com/keys). The
 
 | 3DS | Simulator | Action |
 | --- | --- | --- |
-| Touch or drag | Click or drag | Use controls; scroll the bottom screen, or the top one if the bottom fits |
-| D-pad up/down | Up/Down arrows | Move focus between controls |
-| D-pad left/right | Left/Right arrows | Adjust the focused `Slider` |
+| Touch or drag | Click or drag | Use controls and scroll. Dragging scrolls the bottom screen, or the top one if the bottom fits. |
+| D-pad up or down | Up or Down arrow | Move focus between controls |
+| D-pad left or right | Left or Right arrow | Adjust the focused `Slider` |
 | Circle Pad | Hold the arrows | Scroll the top screen |
 | A | Enter or Z | Activate the focused control |
 | B | Backspace or X | Close an overlay |
-| L / R | Q / W | Switch between the built-in demos |
+| L or R | Q or W | Switch between the built-in demos |
 | X | A | Replay the stream |
 | Y | S | Switch between the control deck and the stream and `$state` inspector |
 | SELECT | Tab | Apply the edit patch (demo 1), or open setup |
-| 3D slider | `[` / `]` | Adjust the 3D depth |
+| 3D slider | `[` or `]` | Adjust the 3D depth |
 | START | Esc | Quit |
 
 ## Embedding the library
@@ -272,11 +272,11 @@ session.finishStream();
 
 openui3ds::InputState input;
 while (true) {
-    canvas.pollInput(input);
-    if (input.quitRequested || (input.keysDown & openui3ds::InputState::BTN_START)) break;
-    session.tick(canvas.nowMs());
-    renderer.handleInput(input, session, canvas);
-    renderer.renderFrame(canvas, session, input.slider3D);
+	canvas.pollInput(input);
+	if (input.quitRequested || (input.keysDown & openui3ds::InputState::BTN_START)) break;
+	session.tick(canvas.nowMs());
+	renderer.handleInput(input, session, canvas);
+	renderer.renderFrame(canvas, session, input.slider3D);
 }
 ```
 
@@ -284,11 +284,11 @@ while (true) {
 
 ### TLS certificates
 
-`3ds-mbedtls` has no certificate store of its own, and the 3DS's built-in one is too old for today's sites. Luma3DS and the Homebrew Menu (2.4.2 and later) ship Mozilla's bundle at `sdmc:/config/ssl/cacert.pem`, and the app checks certificates against it, or against `sdmc:/3ds/openui3ds/cacert.pem` if you put one there. With neither file, HTTPS still works but without certificate checks, so update Luma3DS if yours is missing.
+`3ds-mbedtls` has no certificate store of its own, and the 3DS's built-in one is too old for today's sites. Luma3DS and Homebrew Menu 2.4.2 and later ship Mozilla's bundle at `sdmc:/config/ssl/cacert.pem`. The app checks certificates against that file, or against `sdmc:/3ds/openui3ds/cacert.pem` if you put one there. With neither file, HTTPS still works but without certificate checks, so update Luma3DS if yours is missing.
 
 ### Image limits
 
-Downloads are capped at 6 MB and 6 megapixels, decoded one per frame, and scaled down to at most 512 px on the long side. Up to 12 stay in texture memory; older ones are freed and reload if they come back on screen. Relative paths are read from `sdmc:/3ds/openui3ds/`.
+Downloads are capped at 6 MB and 6 megapixels, decoded one per frame, and scaled down to at most 512 px on the long side. Up to 12 stay in texture memory. The app frees older ones and reloads them if they come back on screen. Relative paths are read from `sdmc:/3ds/openui3ds/`.
 
 ### If the ChatGPT callback is blocked
 
@@ -300,5 +300,5 @@ As section 4.6 of the spec requires, `Query` statements show their default value
 
 ## Third-party code
 
-- `third_party/stb/stb_image.h` is [stb_image](https://github.com/nothings/stb) by Sean Barrett, public domain or MIT (see the end of the file).
-- The browser demo uses [three.js](https://threejs.org/) (MIT), vendored in `web/vendor/three/`. It downloads [GAEMBOY 3DS Web](https://github.com/DomenicoGonnelli/gaemboy-3ds-web) and [Azahar](https://github.com/azahar-emu/azahar), both GPLv3, at build time; the source for the published build is linked from the page.
+- `third_party/stb/stb_image.h` is [stb_image](https://github.com/nothings/stb) by Sean Barrett, public domain or MIT. The license is at the end of the file.
+- The browser demo uses [three.js](https://threejs.org/), MIT-licensed and vendored in `web/vendor/three/`. It downloads [GAEMBOY 3DS Web](https://github.com/DomenicoGonnelli/gaemboy-3ds-web) and [Azahar](https://github.com/azahar-emu/azahar), both GPLv3, at build time. The source for the published build is linked from the page.
