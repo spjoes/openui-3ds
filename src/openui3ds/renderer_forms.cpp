@@ -118,6 +118,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, openui::Session& 
             InteractiveWidget w;
             w.kind = InteractiveWidget::Kind::Button;
             w.bounds = {x, y, maxW, h};
+            w.statementId = node.compVal->statementId;
             w.label = label;
             w.formName = enclosingForm;
             const openui::Value* act = node.getProp("action");
@@ -167,6 +168,7 @@ std::optional<float> Renderer::renderFormsNode(Canvas& canvas, openui::Session& 
             InteractiveWidget w = fieldWidget(InteractiveWidget::Kind::Input, {x, y, maxW, h}, enclosingForm, name,
                                               valProp, rulesProp);
             w.label = placeholder;
+            w.statementId = node.compVal->statementId;
             widgets_.push_back(std::move(w));
         }
 

@@ -195,7 +195,29 @@ public:
         return v;
     }
 
+    // Bounds recursion, including chains of references such as `a = [b]`, `b = [c]`, ... that
+    // no single statement shows. Past the limit the expression is a runtime-error and null
+    // (spec section 8), so generated content can't overflow the stack (section 10).
     Value evalExpr(const ExprPtr& expr, bool valuePos) {
+        if (evalDepth_ >= kMaxExprDepth) {
+            if (!depthErrorReported_) {
+                depthErrorReported_ = true;
+                OpenUIError err;
+                err.source = "runtime";
+                err.code = "runtime-error";
+                err.statementId = currentStmtId_;
+                err.message = "Evaluation nests deeper than " + std::to_string(kMaxExprDepth) + " levels";
+                addError(std::move(err));
+            }
+            return Value::makeNull();
+        }
+        ++evalDepth_;
+        Value v = evalExprAtDepth(expr, valuePos);
+        --evalDepth_;
+        return v;
+    }
+
+    Value evalExprAtDepth(const ExprPtr& expr, bool valuePos) {
         if (!expr) return Value::makeNull();
 
         switch (expr->kind) {
@@ -359,6 +381,8 @@ private:
     EvalResult* result_ = nullptr;
     std::vector<std::unordered_map<std::string, Value>> localsStack_;
     std::unordered_set<std::string> evalStack_;
+    int evalDepth_ = 0;
+    bool depthErrorReported_ = false;
     std::string currentStmtId_;
     bool evaluatingDefaults_ = false;
     const std::unordered_map<std::string, Value>* defaultsSoFar_ = nullptr;

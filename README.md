@@ -17,6 +17,7 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 ### Spec coverage
 
 - All 59 official OpenUI 1.0 conformance cases pass at level 1, and all 12 interaction cases pass at level 2. `tests/test_conformance.cpp` runs them against the upstream `spec/fixtures/1.0` on every push.
+- The 12 interaction cases also pass through the real renderer. `tests/test_render_stream.cpp` draws each frame and taps the widget the case names, at the center of where it was drawn on the touchscreen. It scrolls the widget into view first if needed. Typing goes through the same keyboard call that opens `swkbd` on the 3DS.
 - The runner applies every rule in the fixtures README:
   - `root`, `errors` as a multiset, `errorObjects`, `unresolved`, `orphans`, `incomplete` and the exact `state`
   - editing `statements`
@@ -34,6 +35,8 @@ This section maps the repo to the Renderer criteria and shows how to check each 
 
 - The streaming parser closes unfinished brackets and strings as tokens arrive, so the renderer draws the UI on every frame mid-stream. The parser re-parses only the statement that changed.
 - A render test checks that streaming doesn't change the final screen. It streams every demo, every example and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 24,633 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
+- The same test uses form controls while the stream is still arriving. It types into each `Input` and taps each `Switch`, `Select`, `Slider` and radio button in the first frame it can be tapped. All 19 controls are used with more of the program still to come, and each keeps its value to the end of the stream.
+- A widget can be tapped once its statement is complete. Until then a `$binding` might be only part of its name, such as `$na` for `$name`, so typed text would go to the wrong variable.
 - Section 4 of the spec says streaming must give the same result as parsing. The conformance runner tests that on every case:
   - the streaming cases are also checked as a single batch parse
   - every other case is streamed one character at a time, with each partial frame evaluated, and must end with the same result
@@ -54,6 +57,9 @@ This section maps the repo to the Renderer criteria and shows how to check each 
   - renders every demo, every example and all 90 components headless
   - runs the render test and the differential test above
   - fuzzes the pipeline with thousands of malformed programs. Each one goes through parsing, evaluation, edits and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
+  - feeds the pipeline 13 deeply nested programs, from 5,000 nested brackets to a 50,000-term sum.
+- The parser and evaluator stop at 128 levels of nesting. A statement that nests deeper is dropped with a `parse-exception` error, and the rest of the page still renders. A chain of references deeper than the limit stops there with a `runtime-error`.
+- On the desktop, the deep-nesting tests pass with the stack cut to 256 KB. The 3DS build sets a 1 MB stack.
 - The build has no compiler warnings.
 - Per-frame caches keep layout and text measurement cheap on the 3DS's 268 MHz CPU.
 
@@ -63,7 +69,7 @@ Run these commands to make the same checks yourself:
 git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec  # on Windows add -c core.autocrlf=false
 make -f Makefile.host all && ./build/test_conformance /tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host render-check
-make -f Makefile.host stream-render
+make -f Makefile.host stream-render FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host render-fuzz FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
 make -f Makefile.host differential FIXTURES=/tmp/openui-spec/spec/fixtures/1.0  # needs Node. The list matches the fixtures at b8aa798
 ```

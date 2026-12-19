@@ -598,6 +598,14 @@ float Renderer::renderNode(Canvas& canvas, openui::Session& session, const openu
     const auto& c = *node.compVal;
     const std::string& t = c.type;
 
+    // A statement still arriving can change: a label or a $binding may be half its name, and
+    // an action may lack its arguments. Its widgets are drawn but can't be tapped until the
+    // statement is complete, so a tap never writes to a name the next chunk replaces.
+    if (collectHits && session.isStreaming() && !c.statementId.empty()) {
+        auto st = session.program().statements.find(c.statementId);
+        if (st != session.program().statements.end() && st->second.fromPending) collectHits = false;
+    }
+
     // Each component family lives in its own file (renderer_layout/content/charts/forms.cpp).
     if (auto h = renderLayoutNode(canvas, session, node, x, y, maxW, baseDepth, enclosingForm, collectHits, isTopScreen, insideExplicitBranch)) return *h;
     if (auto h = renderContentNode(canvas, session, node, x, y, maxW, baseDepth, enclosingForm, collectHits, isTopScreen, insideExplicitBranch)) return *h;

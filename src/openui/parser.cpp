@@ -21,9 +21,25 @@ public:
         return pos_ >= tokens_.size() || tokens_[pos_].type == TokenType::Eof;
     }
 
+    // True when the input nested deeper than kMaxExprDepth and parsing stopped descending.
+    bool tooDeep() const { return tooDeep_; }
+
 private:
     const std::vector<Token>& tokens_;
     size_t pos_;
+    int depth_ = 0;
+    bool tooDeep_ = false;
+
+    // Counts recursion through parseTernary and parseUnary. Past the limit the parser returns
+    // null without descending, so hostile input can't overflow the stack (spec section 10).
+    struct DepthGuard {
+        ExprParser& p;
+        bool ok;
+        explicit DepthGuard(ExprParser& parser) : p(parser), ok(++parser.depth_ <= kMaxExprDepth) {
+            if (!ok) p.tooDeep_ = true;
+        }
+        ~DepthGuard() { --p.depth_; }
+    };
 
     const Token& peek(size_t offset = 0) const {
         static const Token eofTok{};
@@ -52,6 +68,8 @@ private:
     }
 
     ExprPtr parseTernary() {
+        DepthGuard guard(*this);
+        if (!guard.ok) return makeNode(ExprKind::Null);
         // Inline binding: $var = expr
         if (peek().type == TokenType::StateVar && peek(1).type == TokenType::Equals) {
             std::string name = advance().strVal;
@@ -106,6 +124,8 @@ private:
     }
 
     ExprPtr parseUnary() {
+        DepthGuard guard(*this);
+        if (!guard.ok) return makeNode(ExprKind::Null);
         if (peek().type == TokenType::Bang || peek().type == TokenType::Minus) {
             std::string op = advance().strVal;
             auto node = makeNode(ExprKind::Unary);
@@ -286,6 +306,45 @@ private:
     }
 };
 
+// Children of a node, for the iterative walks below.
+template <typename F>
+void forEachChild(Expr& e, F&& f) {
+    for (auto& a : e.args) f(a);
+    for (auto& kv : e.entries) f(kv.second);
+    f(e.left);
+    f(e.right);
+    f(e.third);
+}
+
+// Longest root-to-leaf path, walked with an explicit stack. Long operator chains such as
+// `1+1+1+...` build deep trees without deep parser recursion, so this is checked separately.
+int exprDepth(const ExprPtr& root) {
+    int maxDepth = 0;
+    std::vector<std::pair<Expr*, int>> stack;
+    if (root) stack.emplace_back(root.get(), 1);
+    while (!stack.empty()) {
+        Expr* e = stack.back().first;
+        int d = stack.back().second;
+        stack.pop_back();
+        maxDepth = std::max(maxDepth, d);
+        if (maxDepth > kMaxExprDepth) break;
+        forEachChild(*e, [&](ExprPtr& c) { if (c) stack.emplace_back(c.get(), d + 1); });
+    }
+    return maxDepth;
+}
+
+// Frees a tree without recursion. The shared_ptr destructors would otherwise recurse once per level.
+void releaseIteratively(ExprPtr root) {
+    std::vector<ExprPtr> stack;
+    if (root) stack.push_back(std::move(root));
+    while (!stack.empty()) {
+        ExprPtr e = std::move(stack.back());
+        stack.pop_back();
+        if (e.use_count() != 1) continue;  // still owned elsewhere; that owner frees it
+        forEachChild(*e, [&](ExprPtr& c) { if (c) stack.push_back(std::move(c)); });
+    }
+}
+
 Statement buildStatement(const RawStatement& raw, bool fromPending) {
     Statement stmt;
     stmt.id = raw.id;
@@ -293,6 +352,13 @@ Statement buildStatement(const RawStatement& raw, bool fromPending) {
 
     ExprParser ep(raw.tokens);
     stmt.expr = ep.parseExpression();
+    if (ep.tooDeep() || exprDepth(stmt.expr) > kMaxExprDepth) {
+        // Spec section 8: the parser failed on this statement (parse-exception). It's dropped
+        // and the rest of the program still renders.
+        releaseIteratively(std::move(stmt.expr));
+        stmt.expr = std::make_shared<Expr>();
+        stmt.tooDeep = true;
+    }
 
     // Statement kind (spec/language.md section 2.1): Query or Mutation when that call is the
     // whole right side, State when the left side is $name, otherwise Value.
@@ -323,6 +389,14 @@ Program assembleProgram(const std::vector<std::string>& order,
         auto it = stmts.find(id);
         if (it == stmts.end()) continue;
         const Statement& st = it->second;
+        if (st.tooDeep) {
+            OpenUIError err;
+            err.source = "parser";
+            err.code = "parse-exception";
+            err.statementId = st.id;
+            err.message = "Expression nests deeper than " + std::to_string(kMaxExprDepth) + " levels";
+            prog.parseErrors.push_back(std::move(err));
+        }
         if (st.kind == StatementKind::Query && st.expr) {
             QueryDef q;
             q.id = st.id;

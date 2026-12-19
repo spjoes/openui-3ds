@@ -761,11 +761,13 @@ Value transform(const Value& n) {
 
     // ---- Forms ----
     if (t == "Form") {
+        // Official Form(name, buttons, fields), or Form(name, children) as in the fixtures' library
         const Value* a = prop(n, "buttons");
         const Value* b = prop(n, "fields");
+        const Value* c = prop(n, "children");
         Value kids = Value::makeArray();
         Value btns;
-        for (const Value* p : {a, b}) {
+        for (const Value* p : {a, b, c}) {
             if (!p) continue;
             if (isButtonsLike(p)) {
                 if (isComp(*p, "Buttons")) btns = *p;

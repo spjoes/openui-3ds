@@ -8,6 +8,14 @@
 //
 // Frames are compared as a list of draw calls from a recording canvas with a frozen clock
 // and fixed text metrics, so the comparison is exact and doesn't depend on a GPU or fonts.
+//
+// Two more checks use the same renderer and canvas:
+// - Controls used mid-stream: each Input, Switch, Select, Slider and radio button is used
+//   in the first frame it can be tapped, while the rest of the program streams in. Its value
+//   must survive the rest of the stream, and typed text must still be on screen.
+// - With a fixtures folder as the argument, the 12 official interaction cases run through
+//   the renderer: each click and each typed text is a tap on the widget drawn on the
+//   touchscreen, at its center, scrolling the screen first if it is out of view.
 
 #include "app/demos.hpp"
 #include "openui/runtime.hpp"
@@ -15,6 +23,8 @@
 #include "openui3ds/canvas.hpp"
 #include "openui3ds/image_cache.hpp"
 #include "openui3ds/renderer.hpp"
+#include "src/openui3ds/renderer_internal.hpp"
+#include "tests/interactions.hpp"
 
 #include <algorithm>
 #include <cstdarg>
@@ -89,7 +99,14 @@ public:
     }
     void setClip(const Rect& r) override { rec("clip %.2f %.2f %.2f %.2f", r.x, r.y, r.w, r.h); }
     void clearClip() override { rec("noclip"); }
-    bool openKeyboard(const std::string&, const std::string&, std::string&) override { return false; }
+    // The software keyboard. A test sets keyboardText before tapping an Input.
+    std::string keyboardText;
+    int keyboardOpened = 0;
+    bool openKeyboard(const std::string&, const std::string&, std::string& out) override {
+        ++keyboardOpened;
+        out = keyboardText;
+        return true;
+    }
     uint64_t nowMs() const override { return kClockMs; }
 
 private:
@@ -210,6 +227,185 @@ std::string firstDifference(const std::string& a, const std::string& b) {
     }
 }
 
+// A finger on the touchscreen: press and release at one point, without moving.
+void tapAt(Renderer& r, Session& s, Canvas& c, float x, float y) {
+    InputState in;
+    in.touchDown = in.touchHeld = true;
+    in.touchX = x;
+    in.touchY = y;
+    r.handleInput(in, s, c);
+    InputState up;
+    up.touchUp = true;
+    up.touchX = x;
+    up.touchY = y;
+    r.handleInput(up, s, c);
+}
+
+// Draws a frame, finds the widget, scrolls it into view with a drag if needed, and taps it.
+// match picks the widget out of the frame's tap targets.
+template <typename Match>
+bool tapWidget(Renderer& r, Session& s, RecordingCanvas& c, Match&& match, std::string& reason) {
+    constexpr float viewTop = detail::HEADER_H + 2.0f;
+    constexpr float viewBottom = BOTTOM_SCREEN_H - detail::DOCK_H - 2.0f;
+    for (int attempt = 0; attempt < 30; ++attempt) {
+        s.tick(kClockMs);
+        r.renderFrame(c, s, 1.0f);
+        const auto& ws = r.widgets();
+        auto it = std::find_if(ws.begin(), ws.end(), match);
+        if (it == ws.end()) {
+            reason += "no such widget on the touchscreen\n";
+            return false;
+        }
+        float cx = it->bounds.x + it->bounds.w * 0.5f;
+        float cy = it->bounds.y + std::min(it->bounds.h * 0.5f, 8.0f);
+        if (cy >= viewTop && cy <= viewBottom) {
+            tapAt(r, s, c, cx, cy);
+            s.tick(kClockMs);
+            r.renderFrame(c, s, 1.0f);
+            return true;
+        }
+        // Drag toward the middle of the view by at most 80 units: down to scroll up, up to scroll down.
+        float dy = std::clamp((viewTop + viewBottom) * 0.5f - cy, -80.0f, 80.0f);
+        float y0 = (viewTop + viewBottom) * 0.5f - dy * 0.5f;
+        InputState down;
+        down.touchDown = down.touchHeld = true;
+        down.touchX = 160.0f;
+        down.touchY = y0;
+        r.handleInput(down, s, c);
+        InputState drag;
+        drag.touchHeld = true;
+        drag.touchX = 160.0f;
+        drag.touchY = y0 + dy;
+        r.handleInput(drag, s, c);
+        InputState up;
+        up.touchUp = true;
+        up.touchX = 160.0f;
+        up.touchY = y0 + dy;
+        r.handleInput(up, s, c);
+    }
+    reason += "could not scroll the widget into view\n";
+    return false;
+}
+
+// Level 2 through the renderer: clicks and typing are taps on the drawn widgets.
+class RendererDriver : public interactions::Driver {
+public:
+    void mounted(Session& s) override {
+        s.tick(kClockMs);
+        r_.renderFrame(c_, s, 1.0f);
+    }
+    bool click(Session& s, const std::string& id, std::string& reason) override {
+        auto isButton = [&](const InteractiveWidget& w) {
+            return w.kind == InteractiveWidget::Kind::Button && w.statementId == id;
+        };
+        if (!tapWidget(r_, s, c_, isButton, reason)) {
+            reason = "Button " + id + ": " + reason;
+            return false;
+        }
+        return true;
+    }
+    bool type(Session& s, const std::string& id, const std::string& text, std::string& reason) override {
+        auto isInput = [&](const InteractiveWidget& w) {
+            return w.kind == InteractiveWidget::Kind::Input && w.statementId == id;
+        };
+        c_.keyboardText = text;
+        int opened = c_.keyboardOpened;
+        if (!tapWidget(r_, s, c_, isInput, reason)) {
+            reason = "Input " + id + ": " + reason;
+            return false;
+        }
+        if (c_.keyboardOpened != opened + 1) {
+            reason += "Input " + id + ": tapping it didn't open the keyboard\n";
+            return false;
+        }
+        return true;
+    }
+
+private:
+    Renderer r_;
+    RecordingCanvas c_;
+};
+
+// Uses every form control in the first frame it can be tapped, while the rest of the program
+// is still streaming in: types into each Input, and taps each Switch, Select, Slider and
+// radio button once. Each control's value must be unchanged when the stream ends, and each
+// typed text must still be drawn. A control can be tapped once its statement is complete.
+struct MidStreamResult {
+    std::string problem;  // "" if every value survived
+    size_t used = 0;
+    size_t beforeLastChunk = 0;  // used while more of the program had still to arrive
+};
+
+MidStreamResult useControlsWhileStreaming(const LibrarySpec& lib, const std::string& src, const std::vector<size_t>& cuts) {
+    using K = InteractiveWidget::Kind;
+    Session s(lib);
+    registerTools(s);
+    Renderer r;
+    RecordingCanvas c;
+    s.reset();
+    struct Used {
+        InteractiveWidget widget;
+        std::string text;  // typed into an Input, else empty
+        std::string value;  // the control's value after the tap, as JSON
+        size_t atByte;
+    };
+    std::vector<Used> used;
+    auto key = [](const InteractiveWidget& w) {
+        return std::to_string(static_cast<int>(w.kind)) + "\x1f" + w.formName + "\x1f" + w.fieldName + "\x1f" + w.bindingState;
+    };
+    auto isControl = [](const InteractiveWidget& w) {
+        bool kind = w.kind == K::Input || w.kind == K::Switch || w.kind == K::Select || w.kind == K::Slider || w.kind == K::Radio;
+        return kind && (!w.fieldName.empty() || !w.bindingState.empty());
+    };
+    std::vector<std::string> seen;
+    MidStreamResult out;
+    size_t pos = 0;
+    for (size_t cut : cuts) {
+        s.pushChunk(src.substr(pos, cut - pos));
+        pos = cut;
+        s.tick(kClockMs);
+        r.renderFrame(c, s, 1.0f);
+        std::vector<InteractiveWidget> fresh;
+        for (const auto& w : r.widgets())
+            if (isControl(w) && std::find(seen.begin(), seen.end(), key(w)) == seen.end()) {
+                seen.push_back(key(w));
+                fresh.push_back(w);
+            }
+        for (const auto& w : fresh) {
+            std::string text = w.kind == K::Input ? "typed" + std::to_string(used.size()) + "@" + std::to_string(pos) : "";
+            c.keyboardText = text;
+            std::string why;
+            auto same = [&](const InteractiveWidget& x) { return key(x) == key(w); };
+            if (!tapWidget(r, s, c, same, why)) {
+                out.problem = "tapping a control at byte " + std::to_string(pos) + ": " + why;
+                return out;
+            }
+            used.push_back({w, text, detail::readField(s, w).toJson(), pos});
+        }
+    }
+    s.finishStream();
+    s.tick(kClockMs);
+    r.renderFrame(c, s, 1.0f);
+    out.used = used.size();
+    for (const auto& u : used) out.beforeLastChunk += u.atByte < src.size();
+    for (const auto& u : used) {
+        std::string now = detail::readField(s, u.widget).toJson();
+        if (now != u.value) {
+            out.problem = "a control used at byte " + std::to_string(u.atByte) + " (" +
+                          (u.widget.fieldName.empty() ? u.widget.bindingState : u.widget.fieldName) +
+                          ") was reset by later chunks: " + u.value + " became " + now;
+            return out;
+        }
+    }
+    for (const auto& w : r.widgets()) {
+        if (w.kind != K::Input || w.bounds.y + w.bounds.h <= detail::HEADER_H || w.bounds.y >= BOTTOM_SCREEN_H) continue;
+        for (const auto& u : used)
+            if (key(u.widget) == key(w) && c.log.find(u.text) == std::string::npos)
+                out.problem = "text typed at byte " + std::to_string(u.atByte) + " is not drawn in its Input";
+    }
+    return out;
+}
+
 bool readFile(const std::filesystem::path& p, std::string& out) {
     std::ifstream in(p, std::ios::binary);
     if (!in) return false;
@@ -221,7 +417,7 @@ bool readFile(const std::filesystem::path& p, std::string& out) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     ImageCache::setNetworkEnabled(false);
     const LibrarySpec lib = createStandard3DSLibrary();
 
@@ -285,5 +481,49 @@ int main() {
     }
     std::printf("stream-render: %zu programs, %zu streamed frames drawn, %d failed\n",
                 programs.size(), totalFrames, failed);
+
+    // Form controls used while streaming, 1 byte at a time.
+    size_t usedCount = 0;
+    size_t usedEarly = 0;
+    int usingFailed = 0;
+    for (const auto& [name, src] : programs) {
+        std::vector<size_t> byteCuts;
+        for (size_t i = 1; i <= src.size(); ++i) byteCuts.push_back(i);
+        MidStreamResult res = useControlsWhileStreaming(lib, src, byteCuts);
+        usedCount += res.used;
+        usedEarly += res.beforeLastChunk;
+        if (!res.problem.empty()) {
+            std::printf("controls-mid-stream %-34s FAIL\n    %s\n", name.c_str(), res.problem.c_str());
+            ++usingFailed;
+        } else if (res.used) {
+            std::printf("controls-mid-stream %-34s ok  %zu controls\n", name.c_str(), res.used);
+        }
+    }
+    std::printf("controls-mid-stream: %zu controls used mid-stream, %zu of them with more of the program still to come; "
+                "%d programs failed\n", usedCount, usedEarly, usingFailed);
+    failed += usingFailed;
+
+    // The official interaction cases, tapped through the renderer.
+    if (argc > 1) {
+        const auto cases = interactions::findCases(argv[1]);
+        LibrarySpec fixtureLib;
+        std::string err;
+        if (!interactions::loadFixtureLibrary(argv[1], fixtureLib, err)) {
+            std::printf("interactions: can't load library.json: %s\n", err.c_str());
+            return 1;
+        }
+        int passed = 0;
+        for (const auto& dir : cases) {
+            RendererDriver driver;
+            std::string why;
+            if (interactions::runCase(dir, fixtureLib, driver, why)) {
+                ++passed;
+            } else {
+                std::printf("interactions %s FAIL\n    %s", dir.filename().string().c_str(), why.c_str());
+            }
+        }
+        std::printf("interactions through the renderer: %d / %zu passed\n", passed, cases.size());
+        if (cases.empty() || passed != static_cast<int>(cases.size())) ++failed;
+    }
     return failed ? 1 : 0;
 }

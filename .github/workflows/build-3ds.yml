@@ -21,8 +21,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcurl4-openssl-dev
       - name: Render every demo, example and component headless
         run: make -f Makefile.host CXX=g++ render-check
-      - name: Stream every demo and example through the renderer; final frame must equal a one-shot render
-        run: make -f Makefile.host CXX=g++ stream-render
+      - name: Streaming and interactions through the renderer
+        # Final frame streamed = one-shot render; controls used mid-stream keep their values;
+        # the 12 official interaction cases pass by tapping the drawn widgets.
+        run: make -f Makefile.host CXX=g++ stream-render FIXTURES=/tmp/openui-spec/spec/fixtures/1.0
       - name: Differential test against the official @openuidev/lang-core
         # known-differences.txt was generated from the fixtures at this commit
         run: |

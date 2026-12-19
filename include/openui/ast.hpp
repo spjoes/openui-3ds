@@ -10,6 +10,10 @@
 
 namespace openui {
 
+// Deepest expression tree the parser accepts, and the deepest the evaluator will recurse.
+// Real programs stay far below it. It bounds stack use on the 3DS (spec section 10).
+constexpr int kMaxExprDepth = 128;
+
 enum class ExprKind : uint8_t {
     Null,
     Bool,
@@ -55,6 +59,7 @@ struct Statement {
     StatementKind kind = StatementKind::Value;
     ExprPtr expr;
     bool fromPending = false;
+    bool tooDeep = false;  // nested deeper than kMaxExprDepth; expr was replaced with null
 };
 
 struct OpenUIError {

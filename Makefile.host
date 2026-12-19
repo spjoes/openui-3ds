@@ -39,7 +39,7 @@ RENDER_SRCS := \
 	src/openui3ds/voice.cpp
 
 # Rebuild when any header changes (the sim and tests compile in one step, so no .d files)
-HEADERS := $(wildcard include/*/*.hpp src/*/*.hpp app/*.hpp third_party/*/*.h)
+HEADERS := $(wildcard include/*/*.hpp src/*/*.hpp app/*.hpp tests/*.hpp third_party/*/*.h)
 
 CORE_OBJS := $(patsubst src/openui/%.cpp,$(BUILD)/core_%.o,$(CORE_SRCS))
 
@@ -80,7 +80,7 @@ $(BUILD)/test_render_stream: $(CORE_OBJS) $(STREAM_RENDER_SRCS) $(HEADERS) | $(B
 	$(CXX) $(CXXFLAGS) $(CORE_OBJS) $(STREAM_RENDER_SRCS) -lcurl -o $@
 
 stream-render: $(BUILD)/test_render_stream
-	./$(BUILD)/test_render_stream
+	./$(BUILD)/test_render_stream $(FIXTURES)
 
 # Render every built-in demo and examples/*.oui headless; fails on errors or undrawable components
 # (tests/render/all-components.oui uses every component in the library at least once)

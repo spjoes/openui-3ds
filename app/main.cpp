@@ -9,6 +9,13 @@
 
 #ifdef __3DS__
 #include "openui3ds/citro2d_canvas.hpp"
+#include <3ds.h>
+
+// libctru's default main-thread stack is small. The parser and evaluator stop at kMaxExprDepth,
+// and the deepest program they accept needs about 256 KB on the desktop, so give it 1 MB.
+extern "C" {
+u32 __stacksize__ = 1024 * 1024;
+}
 #else
 #include "openui3ds/sdl2_canvas.hpp"
 #endif
@@ -429,11 +436,11 @@ int main(int argc, char** argv) {
     };
 
 #ifndef __3DS__
-    // Problems that make a render check fail: parse or runtime errors, and components that
-    // fell back to the "[Component: X]" placeholder because nothing knows how to draw them.
+    // Problems that make a render check fail: parse or runtime errors (the evaluator's list holds
+    // both), and components that fell back to the "[Component: X]" placeholder because nothing
+    // knows how to draw them.
     auto renderProblems = [&]() {
         std::vector<std::string> problems;
-        for (const auto& e : session.program().parseErrors) problems.push_back("parse " + e.code + ": " + e.message);
         for (const auto& e : session.lastEval().errors) problems.push_back(e.source + " " + e.code + ": " + e.message);
         for (const auto& u : renderer.metrics().unknownComponents) problems.push_back("no renderer for " + u);
         for (const auto& im : renderer.imageProblems()) problems.push_back("image " + im);

@@ -6,6 +6,7 @@
 #include "openui/value.hpp"
 #include "openui3ds/markdown.hpp"
 #include "openui3ds/normalize.hpp"
+#include "tests/interactions.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -24,45 +25,9 @@
 namespace fs = std::filesystem;
 using namespace openui;
 
-static std::string readFile(const fs::path& p) {
-    std::ifstream ifs(p, std::ios::binary);
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    return ss.str();
-}
-
-static bool jsonValuesEqual(const Value& a, const Value& b) {
-    if (a.kind != b.kind) {
-        if (a.isNull() && b.isNull()) return true;
-        return false;
-    }
-    switch (a.kind) {
-        case ValueKind::Null:
-        case ValueKind::Unresolved:
-            return true;
-        case ValueKind::Bool:
-            return a.boolVal == b.boolVal;
-        case ValueKind::Number:
-            return std::fabs(a.numVal - b.numVal) < 1e-9;
-        case ValueKind::String:
-            return a.strVal == b.strVal;
-        case ValueKind::Array:
-            if (!a.arrVal || !b.arrVal || a.arrVal->size() != b.arrVal->size()) return false;
-            for (size_t i = 0; i < a.arrVal->size(); ++i) {
-                if (!jsonValuesEqual((*a.arrVal)[i], (*b.arrVal)[i])) return false;
-            }
-            return true;
-        case ValueKind::Object:
-            if (!a.objVal || !b.objVal || a.objVal->size() != b.objVal->size()) return false;
-            for (const auto& kv : *a.objVal) {
-                const Value* bv = b.getField(kv.first);
-                if (!bv || !jsonValuesEqual(kv.second, *bv)) return false;
-            }
-            return true;
-        default:
-            return a.toConformanceJson() == b.toConformanceJson();
-    }
-}
+using interactions::jsonValuesEqual;
+using interactions::readFile;
+using interactions::toJsonValue;
 
 static void runUnitTests() {
     std::cout << "[Unit Tests] Running libopenui unit tests...\n";
@@ -515,9 +480,9 @@ static void testMarkdown() {
     std::cout << "[Unit Tests] Markdown tests PASSED!\n";
 }
 
-// Level 2: interaction cases (spec/fixtures/1.0/README.md, "Action and form cases").
-// Mounts the program in a Session, replays clicks, typing and tool results the way the
-// renderer does on a tap, then compares host events, state and tool calls.
+// Level 2 at the Session level: a click dispatches the Button's action and typing writes the
+// Input's bound $variable and form field, as the renderer's widgets do. test_render_stream
+// replays the same cases by tapping the drawn widgets.
 
 struct Mounted {
     std::string type;
@@ -538,152 +503,49 @@ static void collectMounted(const Value& v, const std::string& formName, std::map
     }
 }
 
-static Value toJsonValue(const Value& v) {
-    Value out;
-    parseJson(v.toJson(), out);
-    return out;
-}
-
-static bool runInteractionCase(const fs::path& caseDir, const LibrarySpec& lib, std::string& reason) {
-    Value doc;
-    if (!parseJson(readFile(caseDir / "interactions.json"), doc)) {
-        reason = "bad interactions.json\n";
-        return false;
-    }
-    const Value* steps = doc.getField("interactions");
-    const Value* expected = doc.getField("expected");
-    if (!steps || !steps->isArray() || !steps->arrVal || !expected) {
-        reason = "interactions.json has no interactions or expected\n";
-        return false;
-    }
-
-    Session session(lib);
-    auto toolResults = std::make_shared<std::map<std::string, Value>>();
-    auto toolCalls = std::make_shared<std::vector<std::pair<std::string, std::string>>>();
-    auto setTool = [&](const std::string& name, const Value& result) {
-        if (!toolResults->count(name)) {
-            session.registerTool(name, [name, toolResults, toolCalls](const Value& args) {
-                std::string a = args.toJson();
-                if (toolCalls->empty() || toolCalls->back() != std::make_pair(name, a)) {
-                    toolCalls->emplace_back(name, a);  // consecutive identical calls count once
-                }
-                return ToolCallResult{true, toolResults->at(name), ""};
-            });
-        }
-        (*toolResults)[name] = result;
-    };
-
-    // Tool results given before the first user interaction apply before the program mounts.
-    size_t i = 0;
-    for (; i < steps->arrVal->size(); ++i) {
-        const Value& st = (*steps->arrVal)[i];
-        const Value* tool = st.getField("tool");
-        if (!tool) break;
-        const Value* res = st.getField("result");
-        setTool(tool->strVal, res ? *res : Value::makeNull());
-    }
-    session.setProgram(readFile(caseDir / "input.oui"));
-
-    for (; i < steps->arrVal->size(); ++i) {
-        const Value& st = (*steps->arrVal)[i];
+class SessionDriver : public interactions::Driver {
+public:
+    bool click(Session& session, const std::string& id, std::string& reason) override {
         std::map<std::string, Mounted> mounted;
         collectMounted(session.rootTree(), "", mounted);
-
-        if (const Value* tool = st.getField("tool")) {
-            const Value* res = st.getField("result");
-            setTool(tool->strVal, res ? *res : Value::makeNull());
-        } else if (const Value* click = st.getField("click")) {
-            auto it = mounted.find(click->strVal);
-            if (it == mounted.end() || it->second.type != "Button") {
-                reason += "no Button named " + click->strVal + "\n";
-                return false;
-            }
-            const Value* action = it->second.node->getProp("action");
-            if (action && action->isAction() && action->actVal) {
-                // Copy first, like the renderer's widgets do: @Set re-evaluates and frees the tree.
-                ActionList actions = *action->actVal;
-                std::string formName = it->second.formName;
-                session.dispatchAction(actions, formName);
-            }
-        } else if (const Value* type = st.getField("type")) {
-            if (!type->isArray() || !type->arrVal || type->arrVal->size() != 2) {
-                reason += "bad type interaction\n";
-                return false;
-            }
-            const std::string& id = (*type->arrVal)[0].strVal;
-            Value text = Value::makeString((*type->arrVal)[1].strVal);
-            auto it = mounted.find(id);
-            if (it == mounted.end() || it->second.type != "Input") {
-                reason += "no Input named " + id + "\n";
-                return false;
-            }
-            Value node = *it->second.node;  // setState re-evaluates and frees the tree
+        auto it = mounted.find(id);
+        if (it == mounted.end() || it->second.type != "Button") {
+            reason += "no Button named " + id + "\n";
+            return false;
+        }
+        const Value* action = it->second.node->getProp("action");
+        if (action && action->isAction() && action->actVal) {
+            // Copy first, like the renderer's widgets do: @Set re-evaluates and frees the tree.
+            ActionList actions = *action->actVal;
             std::string formName = it->second.formName;
-            // Same writes as the renderer's Input: the bound $variable and the form field.
-            const Value* bound = node.getProp("value");
-            if (bound && bound->isBinding() && bound->bindVal) session.setState(bound->bindVal->stateName, text);
-            const Value* rules = node.getProp("rules");
-            Value rulesVal = rules ? *rules : Value::makeNull();
-            session.setFormField(formName, node.getPropString("name"), text, "input", rulesVal);
+            session.dispatchAction(actions, formName);
         }
+        return true;
     }
 
-    bool ok = true;
-    if (const Value* expEvents = expected->getField("events")) {
-        const auto& got = session.emittedEvents();
-        size_t n = expEvents->arrVal ? expEvents->arrVal->size() : 0;
-        if (got.size() != n) {
-            ok = false;
-            reason += "expected " + std::to_string(n) + " events, got " + std::to_string(got.size()) + "\n";
+    bool type(Session& session, const std::string& id, const std::string& text, std::string& reason) override {
+        std::map<std::string, Mounted> mounted;
+        collectMounted(session.rootTree(), "", mounted);
+        auto it = mounted.find(id);
+        if (it == mounted.end() || it->second.type != "Input") {
+            reason += "no Input named " + id + "\n";
+            return false;
         }
-        for (size_t e = 0; e < std::min(n, got.size()); ++e) {
-            const Value& exp = (*expEvents->arrVal)[e];
-            const HostEvent& ev = got[e];
-            if (!exp.objVal) continue;
-            for (const auto& kv : *exp.objVal) {  // compared on the keys it lists only
-                bool match = true;
-                if (kv.first == "type") match = kv.second.strVal == ev.type;
-                else if (kv.first == "humanFriendlyMessage") match = kv.second.strVal == ev.humanFriendlyMessage;
-                else if (kv.first == "formName") match = kv.second.isNull() ? ev.formName.empty() : kv.second.strVal == ev.formName;
-                else if (kv.first == "params") match = jsonValuesEqual(toJsonValue(ev.params), kv.second);
-                else if (kv.first == "formState") match = jsonValuesEqual(toJsonValue(ev.formState), kv.second);
-                if (!match) {
-                    ok = false;
-                    reason += "event " + std::to_string(e) + " " + kv.first + ": expected " + kv.second.toJson() + "\n";
-                }
-            }
-        }
+        Value node = *it->second.node;  // setState re-evaluates and frees the tree
+        std::string formName = it->second.formName;
+        // Same writes as the renderer's Input: the bound $variable and the form field.
+        const Value* bound = node.getProp("value");
+        if (bound && bound->isBinding() && bound->bindVal) session.setState(bound->bindVal->stateName, Value::makeString(text));
+        const Value* rules = node.getProp("rules");
+        Value rulesVal = rules ? *rules : Value::makeNull();
+        session.setFormField(formName, node.getPropString("name"), Value::makeString(text), "input", rulesVal);
+        return true;
     }
-    if (const Value* expState = expected->getField("state")) {
-        if (expState->objVal) {
-            for (const auto& kv : *expState->objVal) {
-                Value got = toJsonValue(session.getState(kv.first));
-                if (!jsonValuesEqual(got, kv.second)) {
-                    ok = false;
-                    reason += "state " + kv.first + ": got " + got.toJson() + ", expected " + kv.second.toJson() + "\n";
-                }
-            }
-        }
-    }
-    if (const Value* expCalls = expected->getField("toolCalls")) {
-        size_t n = expCalls->arrVal ? expCalls->arrVal->size() : 0;
-        if (toolCalls->size() != n) {
-            ok = false;
-            reason += "expected " + std::to_string(n) + " tool calls, got " + std::to_string(toolCalls->size()) + "\n";
-        }
-        for (size_t c = 0; c < std::min(n, toolCalls->size()); ++c) {
-            const Value& exp = (*expCalls->arrVal)[c];
-            Value gotArgs;
-            parseJson((*toolCalls)[c].second, gotArgs);
-            const Value* expTool = exp.getField("tool");
-            const Value* expArgs = exp.getField("args");
-            if ((expTool && expTool->strVal != (*toolCalls)[c].first) || (expArgs && !jsonValuesEqual(gotArgs, *expArgs))) {
-                ok = false;
-                reason += "tool call " + std::to_string(c) + ": got " + (*toolCalls)[c].first + " " + (*toolCalls)[c].second + "\n";
-            }
-        }
-    }
-    return ok;
+};
+
+static bool runInteractionCase(const fs::path& caseDir, const LibrarySpec& lib, std::string& reason) {
+    SessionDriver driver;
+    return interactions::runCase(caseDir, lib, driver, reason);
 }
 
 static std::string fieldStr(const Value& obj, const char* key) {
@@ -869,6 +731,48 @@ static void fuzzPipeline(const fs::path& fixturesRoot) {
         openui3ds::normalizeTree(session.rootTree());
     }
     std::cout << "[Fuzz] " << iters << " mangled programs through stream, evaluate, edit and normalize: no crash\n";
+
+    // Deeply nested input: each would overflow the stack without the depth limits in the
+    // parser and evaluator. Each runs batch, streamed in 4 KB chunks, and as an edit.
+    auto repeat = [](const std::string& s, int n) { std::string out; for (int k = 0; k < n; ++k) out += s; return out; };
+    // n is the nesting level, far past kMaxExprDepth. Long operator chains use 10n.
+    auto deepPrograms = [&](int n) {
+        std::string refChain = "root = Stack([s0])\n";
+        for (int k = 0; k < n; ++k) refChain += "s" + std::to_string(k) + " = Stack([s" + std::to_string(k + 1) + "])\n";
+        refChain += "s" + std::to_string(n) + " = Text(\"end\")\n";
+        return std::vector<std::pair<std::string, std::string>>{
+            {"brackets", "root = Stack(" + repeat("[", n) + repeat("]", n) + ")\n"},
+            {"brackets-unclosed", "root = Stack(" + repeat("[", n)},
+            {"components", "root = " + repeat("Stack([", n) + "Text(\"x\")" + repeat("])", n) + "\n"},
+            {"parens", "x = " + repeat("(", n) + "1" + repeat(")", n) + "\nroot = Text(x)\n"},
+            {"objects", "x = " + repeat("{a: ", n) + "1" + repeat("}", n) + "\nroot = Text(x)\n"},
+            {"unary-minus", "x = " + repeat("-", 4 * n) + "1\nroot = Text(x)\n"},
+            {"unary-not", "x = " + repeat("!", 4 * n) + "true\nroot = Text(x)\n"},
+            {"plus-chain", "x = 1" + repeat(" + 1", 10 * n) + "\nroot = Text(x)\n"},
+            {"ternary-chain", "x = " + repeat("true ? 1 : ", n) + "0\nroot = Text(x)\n"},
+            {"member-chain", "x = {a: 1}" + repeat(".a", 10 * n) + "\nroot = Text(x)\n"},
+            {"index-chain", "x = [1]" + repeat("[0]", 10 * n) + "\nroot = Text(x)\n"},
+            {"each-nesting", "root = Stack(" + repeat("@Each([1], \"i\", ", n) + "Text(\"x\")" + repeat(")", n) + ")\n"},
+            {"ref-chain", refChain},
+        };
+    };
+    const auto deep = deepPrograms(5000);
+    for (const auto& [name, src] : deep) {
+        Session batch(lib);
+        batch.setProgram(src);
+        openui3ds::normalizeTree(batch.rootTree());
+        Session streamed(lib);
+        for (size_t pos = 0; pos < src.size(); pos += 4096) streamed.pushChunk(src.substr(pos, 4096));
+        streamed.finishStream();
+        openui3ds::normalizeTree(streamed.rootTree());
+        streamed.applyPatch(src);
+        openui3ds::normalizeTree(streamed.rootTree());
+    }
+    // The renderer streams in 16-byte chunks, so it gets shorter versions, still 4x the limit.
+    if (dump)
+        for (const auto& [name, src] : deepPrograms(4 * kMaxExprDepth))
+            std::ofstream(fs::path(dump) / ("deep-" + name + ".oui"), std::ios::binary) << src;
+    std::cout << "[Fuzz] " << deep.size() << " deeply nested programs (5,000 to 50,000 levels deep): no crash\n";
 }
 
 // Each line of the file is { id, text } or { id, chunks, complete }, plus the expected
@@ -957,22 +861,9 @@ int main(int argc, char** argv) {
 
     LibrarySpec lib;
     std::string err;
-    if (!LibrarySpec::fromJson(readFile(libPath), lib, &err)) {
+    if (!interactions::loadFixtureLibrary(fixturesRoot, lib, err)) {
         std::cerr << "Failed to load library.json: " << err << "\n";
         return 1;
-    }
-    // fixtures/1.0/README.md requires a custom @Upper function
-    if (auto* fn = const_cast<FunctionSchema*>(lib.findFunction("Upper"))) {
-        fn->impl = [](const Object& params, std::string&) -> Value {
-            for (const auto& kv : params) {
-                if (kv.first == "text") {
-                    std::string s = kv.second.toDisplayString();
-                    for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-                    return Value::makeString(std::move(s));
-                }
-            }
-            return Value::makeNull();
-        };
     }
 
     // --differential <cases.jsonl>: check against what the official lang-core makes of

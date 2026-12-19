@@ -52,6 +52,7 @@ struct InteractiveWidget {
     Kind kind = Kind::Button;
     Rect bounds;
     std::string id;
+    std::string statementId;  // the statement that declared the component, if it has a name
     std::string label;
     std::string formName;
     std::string fieldName;
@@ -119,6 +120,9 @@ public:
     void resetView();
 
     const RenderMetrics& metrics() const { return metrics_; }
+
+    // The tap targets drawn in the last frame, on the touchscreen in screen coordinates.
+    const std::vector<InteractiveWidget>& widgets() const { return widgets_; }
 
     // Images that failed to load from a data: URI or file (network failures aren't counted).
     std::vector<std::string> imageProblems() const { return images_.localFailures(); }
