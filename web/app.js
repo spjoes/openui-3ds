@@ -25,14 +25,18 @@ const KEYS = {
   Enter: 'start', ShiftLeft: 'select', ShiftRight: 'select', KeyH: 'home',
 };
 
-// The app renders in side-by-side stereo at 6x. Each eye's 400x240 top screen comes out at
-// 1200x720 and its 320x240 touch screen at 960x720, centred below; the core centres that
-// 2400x1440 frame vertically in a 2400x2880 canvas.
-const FRAME = { w: 2400, h: 2880 };
-const EYE_W = 1200;
-const TOP = { x: 0, y: 720, w: 1200, h: 720 };
-const BOTTOM = { x: 120, y: 1440, w: 960, h: 720 };
-const ARGS = ['--opt=citra_resolution_factor=6', '--opt=citra_render_3d=side-by-side-full', '--opt=citra_factor_3d=100'];
+// The app renders in side-by-side stereo. At SCALE s each eye's 400x240 top screen comes out
+// at 400s x 240s with its 320x240 touch screen centred below, and the core centres that
+// 800s x 480s frame vertically in an 800s x 960s canvas. The core's resolution factor is 2s
+// because side-by-side halves the horizontal resolution.
+// Firefox copies each emulator frame through the CPU, so it gets the 3DS's native resolution.
+// ?scale=1..3 overrides.
+const SCALE = Number(new URLSearchParams(location.search).get('scale')) || (/Firefox\//.test(navigator.userAgent) ? 1 : 3);
+const FRAME = { w: 800 * SCALE, h: 960 * SCALE };
+const EYE_W = 400 * SCALE;
+const TOP = { x: 0, y: 240 * SCALE, w: 400 * SCALE, h: 240 * SCALE };
+const BOTTOM = { x: 40 * SCALE, y: 480 * SCALE, w: 320 * SCALE, h: 240 * SCALE };
+const ARGS = [`--opt=citra_resolution_factor=${2 * SCALE}`, '--opt=citra_render_3d=side-by-side-full', '--opt=citra_factor_3d=100'];
 
 let worker = null;
 let memory = null;
@@ -148,6 +152,8 @@ function drawTop(src, now) {
 // What the top screen shows until the app's first frame.
 function drawBootScreen(now) {
   const c = topCtx;
+  c.save();
+  c.scale(TOP.w / 1200, TOP.w / 1200);   // laid out for a 1200x720 screen
   c.globalCompositeOperation = 'source-over';
   const g = c.createRadialGradient(600, 300, 50, 600, 360, 700);
   g.addColorStop(0, '#132033');
@@ -174,6 +180,7 @@ function drawBootScreen(now) {
     const x0 = Math.max(380, x), x1 = Math.min(820, x + 180);
     if (x1 > x0) c.fillRect(x0, 385, x1 - x0, 8);
   }
+  c.restore();
   bottomCtx.globalCompositeOperation = 'source-over';
   bottomCtx.fillStyle = '#05070b';
   bottomCtx.fillRect(0, 0, BOTTOM.w, BOTTOM.h);
