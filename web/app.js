@@ -719,6 +719,11 @@ function frame(now) {
   }
 
   if (!openStart && controls.enabled) controls.update();
+  // The emulator makes 60 frames a second; drawing the scene faster on a 120 or 144 Hz
+  // display only doubles the GPU work.
+  if (now < nextRender - 2) return;
+  nextRender = Math.max(nextRender + 1000 / 60, now);
   renderer.render(scene, camera);
 }
+let nextRender = 0;
 requestAnimationFrame(frame);
