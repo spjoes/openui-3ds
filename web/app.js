@@ -29,8 +29,9 @@ const KEYS = {
 // at 400s x 240s with its 320x240 touch screen centred below, and the core centres that
 // 800s x 480s frame vertically in an 800s x 960s canvas. The core's resolution factor is 2s
 // because side-by-side halves the horizontal resolution.
-// ?scale=1..3 picks a lower resolution for slow machines.
-const SCALE = Number(new URLSearchParams(location.search).get('scale')) || 3;
+// Firefox can't keep up with the full-size stereo frame, so it gets the 3DS's native
+// resolution. ?scale=1..3 overrides.
+const SCALE = Number(new URLSearchParams(location.search).get('scale')) || (/Firefox\//.test(navigator.userAgent) ? 1 : 3);
 const FRAME = { w: 800 * SCALE, h: 960 * SCALE };
 const EYE_W = 400 * SCALE;
 const TOP = { x: 0, y: 240 * SCALE, w: 400 * SCALE, h: 240 * SCALE };
