@@ -16,6 +16,11 @@ for f in $EMU_FILES; do
   curl -fsSL --retry 3 -o "$DIST/$f" "$EMU_REPO/$EMU_BUILD/$f"
 done
 cp "$HERE/index.html" "$HERE/app.js" "$HERE/style.css" "$DIST/"
+# Pages lets browsers cache for 10 minutes: stamp the page's own files so a new index.html
+# never runs a stale app.js.
+VER="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || date +%s)"
+sed -i.bak -e "s|href=\"style.css\"|href=\"style.css?v=$VER\"|" -e "s|src=\"app.js\"|src=\"app.js?v=$VER\"|" "$DIST/index.html"
+rm "$DIST/index.html.bak"
 cp -R "$HERE/assets" "$HERE/vendor" "$DIST/"
 cp "$APP" "$DIST/openui3ds.3dsx"
 touch "$DIST/.nojekyll"
