@@ -53,32 +53,34 @@ bool isCommentLine(const std::string& line) {
     return false;
 }
 
+const std::string kMarker = "]]>openui:";
+const std::string kContent = "]]>openui:content";
+
+// 7.3: while streaming, an unfinished last line that starts with, or is a prefix of, the marker
+// is held back, and so is an unfinished content marker at the end of a line. Like lang-core, a
+// cut in the middle of a line counts only from `]]>` on, so a line ending in `]]` still renders.
+// Returns how much of text to keep.
+size_t heldBackLength(const std::string& text) {
+    size_t lineStart = text.rfind('\n');
+    lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
+    size_t lastSize = text.size() - lineStart;
+    if (lastSize > 0 && (text.compare(lineStart, kMarker.size(), kMarker) == 0 ||
+                         kMarker.compare(0, lastSize, text, lineStart, lastSize) == 0)) {
+        return lineStart;
+    }
+    if (lastSize > 3) {
+        for (size_t n = std::min(lastSize - 1, kContent.size()); n >= 3; --n) {
+            if (text.compare(text.size() - n, n, kContent, 0, n) == 0) return text.size() - n;
+        }
+    }
+    return text.size();
+}
+
 // Reads a stored message (spec/prompt.md section 7) and returns the program text of its last
 // content section. While streaming, a last line that may still become a marker is held back.
 std::string stripProtocolMarkers(const std::string& raw, bool streaming) {
-    static const std::string kMarker = "]]>openui:";
-    static const std::string kContent = "]]>openui:content";
     std::string text = raw;
-
-    // 7.3: hold back an unfinished last line that starts with, or is a prefix of, the marker,
-    // and an unfinished content marker at the end of a line. Like lang-core, a cut in the middle
-    // of a line counts only from `]]>` on, so a line ending in `]]` still renders.
-    if (streaming) {
-        size_t lineStart = text.rfind('\n');
-        lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
-        std::string last = text.substr(lineStart);
-        if (!last.empty() && (last.compare(0, kMarker.size(), kMarker) == 0 ||
-                              kMarker.compare(0, last.size(), last) == 0)) {
-            text.erase(lineStart);
-        } else if (last.size() > 3) {
-            for (size_t n = std::min(last.size() - 1, kContent.size()); n >= 3; --n) {
-                if (last.compare(last.size() - n, n, kContent, 0, n) == 0) {
-                    text.erase(text.size() - n);
-                    break;
-                }
-            }
-        }
-    }
+    if (streaming) text.resize(heldBackLength(text));
     if (text.find(kMarker) == std::string::npos) return text;
 
     // 7.1: a content marker in the middle of a line starts a new line there, when `?`, a line
@@ -284,14 +286,12 @@ std::string extractFences(const std::string& src) {
     return src;
 }
 
-// Strips // and # comments outside strings (spec/language.md section 1.2)
-std::string stripComments(const std::string& src) {
-    std::string out;
-    out.reserve(src.size());
-    char inStr = 0;
-    bool esc = false;
-
-    for (size_t i = 0; i < src.size(); ++i) {
+// Strips // and # comments outside strings (spec/language.md section 1.2). Appends the result
+// for src[from, to) to out. inStr and esc carry the string state from one call to the next, so
+// text can be fed in pieces that end just after a line break.
+void stripCommentsInto(const std::string& src, size_t from, size_t to, char& inStr, bool& esc,
+                       std::string& out) {
+    for (size_t i = from; i < to; ++i) {
         char c = src[i];
         if (esc) {
             out.push_back(c);
@@ -312,14 +312,26 @@ std::string stripComments(const std::string& src) {
             out.push_back(c);
             continue;
         }
-        if (c == '#' || (c == '/' && i + 1 < src.size() && src[i + 1] == '/')) {
-            while (i < src.size() && src[i] != '\n') i++;
-            if (i < src.size() && src[i] == '\n') out.push_back('\n');
+        if (c == '#' || (c == '/' && i + 1 < to && src[i + 1] == '/')) {
+            while (i < to && src[i] != '\n') i++;
+            if (i < to && src[i] == '\n') out.push_back('\n');
             continue;
         }
         out.push_back(c);
     }
+}
+
+std::string stripComments(const std::string& src) {
+    std::string out;
+    out.reserve(src.size());
+    char inStr = 0;
+    bool esc = false;
+    stripCommentsInto(src, 0, src.size(), inStr, esc, out);
     return out;
+}
+
+bool isTrimSpace(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
 }
 
 } // namespace
@@ -331,13 +343,54 @@ std::string prepareSourceText(const std::string& raw, bool streaming) {
     return trimStr(s);
 }
 
-AutoCloseResult autoClose(const std::string& input) {
-    std::vector<char> stack;
-    char inStr = 0;
-    bool esc = false;
+void StreamingSourcePrep::reset() {
+    *this = StreamingSourcePrep();
+}
 
-    for (size_t i = 0; i < input.size(); ++i) {
-        char c = input[i];
+const std::string& StreamingSourcePrep::update(const std::string& raw, bool streaming) {
+    if (raw.size() < scanned_) reset();  // not the same stream: start over
+    // A marker or a fence anywhere switches to prepareSourceText for good. Each search starts
+    // early enough to catch one cut across two chunks.
+    if (!slow_) {
+        size_t from = scanned_ > kMarker.size() ? scanned_ - kMarker.size() : 0;
+        size_t fence = scanned_ > 3 ? scanned_ - 3 : 0;
+        slow_ = raw.find(kMarker, from) != std::string::npos || raw.find("```", fence) != std::string::npos;
+    }
+    scanned_ = raw.size();
+    if (slow_) {
+        prepared_ = prepareSourceText(raw, streaming);
+        return prepared_;
+    }
+
+    // With neither, prepareSourceText is the comment stripper and a trim over the text minus
+    // what the marker check holds back, and that only ever touches the last line. Whole lines
+    // go through the stripper once, and only the last line is redone per call.
+    size_t lastNl = raw.rfind('\n');
+    size_t lineStart = lastNl == std::string::npos ? 0 : lastNl + 1;
+    if (lineStart > committed_) {
+        stripCommentsInto(raw, committed_, lineStart, inStr_, esc_, stripped_);
+        committed_ = lineStart;
+        while (lead_ < stripped_.size() && isTrimSpace(stripped_[lead_])) lead_++;
+    }
+    size_t keep = streaming ? heldBackLength(raw) : raw.size();
+    if (keep < committed_) keep = committed_;  // heldBackLength never cuts before the last line
+    prepared_.assign(stripped_, lead_, std::string::npos);
+    char inStr = inStr_;
+    bool esc = esc_;
+    stripCommentsInto(raw, committed_, keep, inStr, esc, prepared_);
+    size_t a = 0;
+    if (lead_ == stripped_.size()) {
+        while (a < prepared_.size() && isTrimSpace(prepared_[a])) a++;
+    }
+    size_t b = prepared_.size();
+    while (b > a && isTrimSpace(prepared_[b - 1])) b--;
+    prepared_.resize(b);
+    if (a > 0) prepared_.erase(0, a);
+    return prepared_;
+}
+
+void CloseScan::feed(const std::string& input) {
+    for (char c : input) {
         if (esc) {
             esc = false;
             continue;
@@ -364,17 +417,20 @@ AutoCloseResult autoClose(const std::string& input) {
             stack.pop_back();
         }
     }
+}
 
-    bool incomplete = (inStr != 0) || !stack.empty();
-    if (!incomplete) return {input, false};
+AutoCloseResult autoClose(const std::string& input) {
+    CloseScan scan;
+    scan.feed(input);
+    if (scan.balanced()) return {input, false};
 
     std::string out = input;
-    if (inStr) {
-        if (esc) out.push_back('\\');
-        out.push_back(inStr);
+    if (scan.inStr) {
+        if (scan.esc) out.push_back('\\');
+        out.push_back(scan.inStr);
     }
-    for (int j = static_cast<int>(stack.size()) - 1; j >= 0; --j) {
-        out.push_back(stack[j] == '(' ? ')' : (stack[j] == '[' ? ']' : '}'));
+    for (int j = static_cast<int>(scan.stack.size()) - 1; j >= 0; --j) {
+        out.push_back(scan.stack[j] == '(' ? ')' : (scan.stack[j] == '[' ? ']' : '}'));
     }
     return {std::move(out), true};
 }

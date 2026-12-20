@@ -19,7 +19,10 @@ Program parseProgram(const std::string& rawSource, const LibrarySpec& lib, bool 
 // - The pending tail is auto-closed. A statement that needed auto-closing never replaces a
 //   completed one.
 // - If a fence opener changes the prepared prefix, it reparses.
-// - finish() returns the same Program as parseProgram(fullText).
+// - Until a content marker or a code fence arrives, source preparation reuses the work done on
+//   complete lines.
+// - finish() returns the same Program as parseProgram(fullText). It parses only the text past
+//   the cached statements when the final text still starts with them.
 class StreamingParser {
 public:
     explicit StreamingParser(const LibrarySpec& lib);
@@ -28,6 +31,10 @@ public:
     Program push(const std::string& chunk);
     Program finish();
 
+    // false: prepare the whole buffer on every push and batch-parse it in finish(), as before
+    // the incremental paths existed. Tests use it as the reference.
+    void setReuseWork(bool reuse) { reuseWork_ = reuse; }
+
     const std::string& rawBuffer() const { return rawBuffer_; }
     bool isFinished() const { return finished_; }
 
@@ -35,6 +42,11 @@ private:
     const LibrarySpec& lib_;
     std::string rawBuffer_;
     std::string completedPrefix_;
+    CloseScan completedScan_;  // autoClose's state at the end of completedPrefix_
+    bool completedSplitDiffers_ = false;  // a batch parse would split completedPrefix_ elsewhere
+    StreamingSourcePrep prep_;
+    std::string fullPrepared_;  // when not reusing work
+    bool reuseWork_ = true;
     std::vector<std::string> completedOrder_;
     std::unordered_map<std::string, Statement> completedStmts_;
     bool finished_ = false;

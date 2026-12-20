@@ -4,6 +4,7 @@
 #include "openui/schema.hpp"
 #include "openui/value.hpp"
 
+#include <functional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -31,6 +32,10 @@ struct EvalContext {
 
 // Evaluates a parsed Program into a Value tree plus errors.
 EvalResult evaluateProgram(const EvalContext& ctx);
+
+// The same, but calls afterDefaults once the state defaults are known and before the tree is
+// built, so the caller can put them in ctx.stateStore. The defaults never read ctx.stateStore.
+EvalResult evaluateProgram(const EvalContext& ctx, const std::function<void(const EvalResult&)>& afterDefaults);
 
 // Evaluates one expression outside the tree (action, Query and Mutation arguments).
 Value evaluateStandaloneExpr(const ExprPtr& expr, const EvalContext& ctx,
