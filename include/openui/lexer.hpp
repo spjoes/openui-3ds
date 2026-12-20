@@ -59,8 +59,10 @@ struct AutoCloseResult {
     bool wasIncomplete = false;
 };
 
-// Strips ]]>openui: protocol markers, extracts markdown code fences, strips // and # comments, trims.
-std::string prepareSourceText(const std::string& raw);
+// Keeps the last content section of a stored message (spec/prompt.md section 7), extracts
+// markdown code fences, strips // and # comments, and trims. While streaming, an unfinished
+// last line that may become a marker is held back.
+std::string prepareSourceText(const std::string& raw, bool streaming = false);
 
 // Auto-closes unclosed strings and brackets for progressive streaming (spec/language.md section 4).
 AutoCloseResult autoClose(const std::string& input);

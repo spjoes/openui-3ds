@@ -118,6 +118,10 @@ private:
     std::unordered_map<std::string, uint64_t> lastQueryRunMs_;
     std::unordered_map<std::string, Value> mutationResults_;
     std::set<std::string> cyclicQueries_;
+    std::unordered_map<std::string, std::set<std::string>> queryDeps_;
+
+    // Spec 6.1: a query that reads another query's result waits until that query has one
+    bool queryReady(const QueryDef& q) const;
 
     HostEventCallback eventCallback_;
     std::vector<HostEvent> emittedEvents_;

@@ -1,6 +1,7 @@
 #include "openui/lexer.hpp"
 #include "openui/value.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 
@@ -52,36 +53,83 @@ bool isCommentLine(const std::string& line) {
     return false;
 }
 
-// Strips ]]>openui: protocol lines (spec/overview.md section 4)
-std::string stripProtocolMarkers(const std::string& raw) {
-    if (raw.find("]]>openui:") == std::string::npos) return raw;
-    std::string out;
-    out.reserve(raw.size());
-    bool inContent = true;
-    bool sawAnyMarker = false;
-    size_t pos = 0;
-    while (pos <= raw.size()) {
-        size_t nl = raw.find('\n', pos);
-        size_t lineEnd = (nl == std::string::npos) ? raw.size() : nl;
-        std::string line = raw.substr(pos, lineEnd - pos);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+// Reads a stored message (spec/prompt.md section 7) and returns the program text of its last
+// content section. While streaming, a last line that may still become a marker is held back.
+std::string stripProtocolMarkers(const std::string& raw, bool streaming) {
+    static const std::string kMarker = "]]>openui:";
+    static const std::string kContent = "]]>openui:content";
+    std::string text = raw;
 
-        if (line.rfind("]]>openui:", 0) == 0) {
-            sawAnyMarker = true;
-            std::string rest = line.substr(10);
-            if (rest.rfind("content", 0) == 0) {
-                inContent = true;
-            } else {
-                inContent = false; // context, end, etc.
+    // 7.3: hold back an unfinished last line that starts with, or is a prefix of, the marker,
+    // and an unfinished content marker at the end of a line. Like lang-core, a cut in the middle
+    // of a line counts only from `]]>` on, so a line ending in `]]` still renders.
+    if (streaming) {
+        size_t lineStart = text.rfind('\n');
+        lineStart = (lineStart == std::string::npos) ? 0 : lineStart + 1;
+        std::string last = text.substr(lineStart);
+        if (!last.empty() && (last.compare(0, kMarker.size(), kMarker) == 0 ||
+                              kMarker.compare(0, last.size(), last) == 0)) {
+            text.erase(lineStart);
+        } else if (last.size() > 3) {
+            for (size_t n = std::min(last.size() - 1, kContent.size()); n >= 3; --n) {
+                if (last.compare(last.size() - n, n, kContent, 0, n) == 0) {
+                    text.erase(text.size() - n);
+                    break;
+                }
             }
-        } else if (inContent || !sawAnyMarker) {
-            out += line;
-            if (nl != std::string::npos) out.push_back('\n');
+        }
+    }
+    if (text.find(kMarker) == std::string::npos) return text;
+
+    // 7.1: a content marker in the middle of a line starts a new line there, when `?`, a line
+    // end, or the end of the message follows it.
+    for (size_t at = text.find(kContent); at != std::string::npos; at = text.find(kContent, at + 1)) {
+        if (at == 0 || text[at - 1] == '\n') continue;
+        size_t after = at + kContent.size();
+        bool ends = after == text.size() || text[after] == '?' || text[after] == '\n' ||
+                    text.compare(after, 2, "\r\n") == 0;
+        if (ends) text.insert(at++, 1, '\n');
+    }
+
+    // 7.2: split into sections. Text before the first marker is section 0. `end` opens nothing,
+    // so text after it stays with the section it interrupted (7.3 rule 5).
+    struct Section { bool content; std::string body; bool hasLine = false; };
+    std::vector<Section> sections{{false, "", false}};
+    size_t lastContent = std::string::npos;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t nl = text.find('\n', pos);
+        size_t lineEnd = (nl == std::string::npos) ? text.size() : nl;
+        std::string line = text.substr(pos, lineEnd - pos);
+        bool crlf = !line.empty() && line.back() == '\r';
+        if (crlf) line.pop_back();
+        // 7.1: a marker is the prefix, a lowercase kind, then `?` or the line end
+        size_t kindEnd = kMarker.size();
+        while (kindEnd < line.size() && line[kindEnd] >= 'a' && line[kindEnd] <= 'z') ++kindEnd;
+        bool isMarker = line.compare(0, kMarker.size(), kMarker) == 0 && kindEnd > kMarker.size() &&
+                        (kindEnd == line.size() || line[kindEnd] == '?');
+        if (isMarker) {
+            std::string& prev = sections.back().body;  // its line end belongs to the marker
+            if (!prev.empty() && prev.back() == '\r') prev.pop_back();
+            std::string kind = line.substr(kMarker.size(), kindEnd - kMarker.size());
+            if (kind != "end") {
+                sections.push_back({kind == "content", "", false});
+                if (kind == "content") lastContent = sections.size() - 1;
+            }
+        } else {
+            Section& cur = sections.back();
+            if (cur.hasLine) cur.body += '\n';
+            cur.body += line;
+            if (crlf) cur.body += '\r';
+            cur.hasLine = true;
         }
         if (nl == std::string::npos) break;
         pos = nl + 1;
     }
-    return out;
+
+    // 7.3 rules 1 and 2: the last content section wins. With none, the text before the first
+    // marker is the content.
+    return sections[lastContent == std::string::npos ? 0 : lastContent].body;
 }
 
 // Track double-quoted string state across a line
@@ -276,8 +324,8 @@ std::string stripComments(const std::string& src) {
 
 } // namespace
 
-std::string prepareSourceText(const std::string& raw) {
-    std::string s = stripProtocolMarkers(raw);
+std::string prepareSourceText(const std::string& raw, bool streaming) {
+    std::string s = stripProtocolMarkers(raw, streaming);
     s = extractFences(s);
     s = stripComments(s);
     return trimStr(s);

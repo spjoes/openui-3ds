@@ -36,6 +36,9 @@ EvalResult evaluateProgram(const EvalContext& ctx);
 Value evaluateStandaloneExpr(const ExprPtr& expr, const EvalContext& ctx,
                              const std::unordered_map<std::string, Value>* locals = nullptr);
 
+// For each query, the queries its tool name or args read, directly or through plain statements.
+std::unordered_map<std::string, std::set<std::string>> queryDependencies(const Program& prog);
+
 // Detect query cycles (spec/language.md section 6.1). Returns IDs of queries in or blocked by cycles.
 std::set<std::string> detectQueryCycles(const Program& prog, std::vector<OpenUIError>& outErrors);
 

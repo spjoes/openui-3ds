@@ -239,7 +239,7 @@ void Session::tick(uint64_t nowMs) {
     ctx.isStreaming = false;
 
     for (const auto& q : program_.queries) {
-        if (!q.refreshExpr || cyclicQueries_.count(q.id)) continue;
+        if (!q.refreshExpr || cyclicQueries_.count(q.id) || !queryReady(q)) continue;
         double sec = evaluateStandaloneExpr(q.refreshExpr, ctx).toNumber();
         if (sec <= 0.0) continue;
         uint64_t intervalMs = static_cast<uint64_t>(sec * 1000.0);
@@ -251,6 +251,7 @@ void Session::tick(uint64_t nowMs) {
     }
     if (anyUpdated) {
         reevaluate();
+        runQueries(false);  // queries that read a refreshed result run again
     }
 }
 
@@ -316,15 +317,36 @@ void Session::registerTool(const std::string& name, ToolHandler handler) {
     tools_[name] = std::move(handler);
 }
 
+bool Session::queryReady(const QueryDef& q) const {
+    auto it = queryDeps_.find(q.id);
+    if (it == queryDeps_.end()) return true;
+    for (const auto& dep : it->second) {
+        if (!queryResults_.count(dep)) return false;
+    }
+    return true;
+}
+
 void Session::runQueries(bool forceAll) {
     if (streaming_) return;
     std::vector<OpenUIError> cycleErrs;
     cyclicQueries_ = detectQueryCycles(program_, cycleErrs);
+    queryDeps_ = queryDependencies(program_);
 
+    // Spec 6.1: a query that reads another query's result waits until that result arrives, and
+    // runs again whenever it changes. Each pass runs the queries whose inputs are ready. A query
+    // runs again only when its arguments changed, so this stops once results stop changing.
+    // Queries form no cycle here, so a chain of N queries settles within N passes.
+    std::set<std::string> forced;
     bool anyChanged = false;
-    for (const auto& q : program_.queries) {
-        if (cyclicQueries_.count(q.id)) continue;
-        if (runSingleQuery(q, forceAll)) anyChanged = true;
+    for (size_t pass = 0; pass <= program_.queries.size(); ++pass) {
+        bool changed = false;
+        for (const auto& q : program_.queries) {
+            if (cyclicQueries_.count(q.id) || !queryReady(q)) continue;
+            bool force = forceAll && forced.insert(q.id).second;
+            if (runSingleQuery(q, force)) changed = true;
+        }
+        if (!changed) break;
+        anyChanged = true;
     }
     if (anyChanged) {
         reevaluate();
@@ -473,7 +495,20 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
     for (const auto& a : actions.actions) {
         if (a.name == "Set") {
             if (a.args.size() >= 2 && a.args[0].isString()) {
-                setState(a.args[0].strVal, a.args[1]);
+                // Spec 6.3: the value is evaluated when the action runs, so it sees what earlier
+                // steps in the same Action([...]) wrote.
+                Value v = a.args[1];
+                if (a.setValueExpr) {
+                    EvalContext ctx;
+                    ctx.program = &program_;
+                    ctx.library = &lib_;
+                    ctx.stateStore = &stateStore_;
+                    ctx.queryResults = &queryResults_;
+                    ctx.mutationResults = &mutationResults_;
+                    ctx.isStreaming = streaming_;
+                    v = evaluateStandaloneExpr(a.setValueExpr, ctx, a.setLocals.get());
+                }
+                setState(a.args[0].strVal, std::move(v));
             }
         } else if (a.name == "Reset") {
             for (const auto& target : a.args) {
@@ -495,8 +530,11 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
                 if (!handled) {
                     for (const auto& q : program_.queries) {
                         if (q.id == refId) {
-                            runSingleQuery(q, true);
-                            reevaluate();
+                            if (queryReady(q) && !cyclicQueries_.count(q.id)) {
+                                runSingleQuery(q, true);
+                                reevaluate();
+                                runQueries(false);  // queries that read it run again
+                            }
                             break;
                         }
                     }

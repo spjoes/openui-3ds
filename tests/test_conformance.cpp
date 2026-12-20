@@ -191,6 +191,73 @@ static void runUnitTests() {
     assert(sSess.dispatchAction(runCreate) && created == 1);
     assert(sSess.getState("$title").strVal == "Bug");
 
+    // Spec 6.3: @Set evaluates its value when the action runs, so a second step sees the first.
+    // Inside @Each, the value still reads the item it was written for.
+    Session aSess(lib);
+    aSess.setProgram("$n = 0\n$log = \"\"\nitems = [{id: \"a\"}, {id: \"b\"}]\n"
+                     "add = Button(\"Add\", Action([@Set($n, $n + 1), @Set($n, $n + 1)]))\n"
+                     "picks = @Each(items, \"item\", Button(item.id, Action([@Set($log, $log + item.id), @Set($log, $log + \"!\")])))\n"
+                     "root = Stack([add, Stack(picks)])\n");
+    auto actionOf = [](const Value& comp) {
+        const Value* act = comp.getProp("action");
+        assert(act && act->isAction());
+        return *act->actVal;
+    };
+    const Value* aKids = aSess.rootTree().getProp("children");
+    assert(aKids && aKids->isArray() && aKids->arrVal->size() == 2);
+    assert(aSess.dispatchAction(actionOf((*aKids->arrVal)[0])));
+    assert(aSess.getState("$n").toNumber() == 2.0);
+    aKids = aSess.rootTree().getProp("children");
+    const Value* pickKids = (*aKids->arrVal)[1].getProp("children");
+    assert(pickKids && pickKids->isArray() && pickKids->arrVal->size() == 2);
+    assert(aSess.dispatchAction(actionOf((*pickKids->arrVal)[1])));
+    assert(aSess.getState("$log").strVal == "b!");
+
+    // Spec 6.1: a query that reads another query's result waits for it, even when declared first
+    std::vector<double> secondArgs;
+    Session dSess(lib);
+    dSess.registerTool("first", [](const Value&) {
+        return ToolCallResult{true, Value::makeObject({{"value", Value::makeNumber(7)}}), ""};
+    });
+    dSess.registerTool("second", [&](const Value& args) {
+        double v = args.getField("value") ? args.getField("value")->toNumber() : -1;
+        secondArgs.push_back(v);
+        return ToolCallResult{true, Value::makeObject({{"value", Value::makeNumber(v * 10)}}), ""};
+    });
+    dSess.setProgram("b = Query(\"second\", {value: a.value}, {value: 0})\n"
+                     "a = Query(\"first\", {}, {value: 1})\n"
+                     "root = Stack([Text(\"\" + b.value)])\n");
+    assert(secondArgs.size() == 1 && secondArgs[0] == 7.0);
+    assert((*dSess.rootTree().getProp("children")->arrVal)[0].getPropString("text") == "70");
+
+    // Spec prompt.md 7.3: reading a stored message
+    struct MsgCase { const char* raw; bool streaming; const char* want; };
+    const MsgCase msgCases[] = {
+        {"]]>openui:content\nA\n]]>openui:context\n{}\n]]>openui:content\nB\n]]>openui:end", false, "B"},  // last content wins
+        {"junk\n]]>openui:content\nB", false, "B"},                       // text before the first marker is ignored
+        {"A\n]]>openui:context\n{\"x\":1}", false, "A"},                  // ... unless there's no content marker
+        {"]]>openui:content\nA = \"cut]]>openui:content?library=x%401\nB", false, "B"},  // mid-line content marker
+        {"]]>openui:content\nA = \"x]]>openui:contents\"", false, "A = \"x]]>openui:contents\""},  // not a marker
+        {"]]>openui:content\nA\n]]>openui:end\nB", false, "A\nB"},        // text after end stays
+        {"]]>openui:content\nA\n]]>openui:note?x=1\nzzz", false, "A"},   // unknown kind is stripped
+        {"]]>openui:content\r\nA\r\n]]>openui:end\r\n", false, "A"},
+        {"A = 1\n]]>open", true, "A = 1"},                                // partial marker line held back
+        {"A = 1\n]", true, "A = 1"},
+        {"m = [[1, 2], [3, 4]]", true, "m = [[1, 2], [3, 4]]"},           // a line ending in ]] isn't held
+        {"]]>openui:content\nA\n]]>openui:Note\nB", false, "A\n]]>openui:Note\nB"},  // not a lowercase kind
+        {"A = 1]]>openui:cont", true, "A = 1"},                           // partial mid-line content marker
+        {"A = 1\n]]>openui:content?library=x", true, "A = 1"},
+    };
+    for (const auto& mc : msgCases) {
+        std::string got = prepareSourceText(mc.raw, mc.streaming);
+        if (got != mc.want) std::cerr << "message case " << Value::makeString(mc.raw).toJson() << " gave " << Value::makeString(got).toJson() << "\n";
+        assert(got == mc.want);
+    }
+    Session mSess(lib);
+    mSess.setProgram("]]>openui:content\nroot = Stack([Text(\"obsolete\")])\n]]>openui:context\n{}\n"
+                     "]]>openui:content\nnewroot = Stack([Text(\"latest\")])\n]]>openui:end\n");
+    assert((*mSess.rootTree().getProp("children")->arrVal)[0].getPropString("text") == "latest");
+
     // Number to string follows ECMA-262 Number::toString (spec 3.1)
     const std::pair<double, const char*> numCases[] = {
         {0.000001, "0.000001"}, {1e-7, "1e-7"}, {10000000000000000.0, "10000000000000000"},

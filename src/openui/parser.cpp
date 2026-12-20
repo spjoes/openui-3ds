@@ -612,7 +612,7 @@ Program StreamingParser::push(const std::string& chunk) {
         reset();
     }
     rawBuffer_ += chunk;
-    std::string prepared = prepareSourceText(rawBuffer_);
+    std::string prepared = prepareSourceText(rawBuffer_, true);
     bool hadText = !prepared.empty();
 
     // Spec section 4, rule 4: if prepared no longer starts with completedPrefix_, drop the cache

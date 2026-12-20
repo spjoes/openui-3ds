@@ -862,6 +862,14 @@ private:
                 if (expr->args.size() >= 2) {
                     Value v = evalExpr(expr->args[1], false);
                     ac.args.push_back(v.isUnresolved() ? Value::makeNull() : std::move(v));
+                    ac.setValueExpr = expr->args[1];
+                    if (!localsStack_.empty()) {
+                        auto locals = std::make_shared<std::unordered_map<std::string, Value>>();
+                        for (const auto& scope : localsStack_) {
+                            for (const auto& kv : scope) (*locals)[kv.first] = kv.second;  // inner wins
+                        }
+                        ac.setLocals = std::move(locals);
+                    }
                 }
             } else if (name == "Reset") {
                 for (const auto& a : expr->args) {
@@ -1183,12 +1191,11 @@ void collectExprRefs(const ExprPtr& e, std::unordered_set<std::string>& out) {
 
 } // namespace
 
-std::set<std::string> detectQueryCycles(const Program& prog, std::vector<OpenUIError>& outErrors) {
+std::unordered_map<std::string, std::set<std::string>> queryDependencies(const Program& prog) {
     std::unordered_set<std::string> queryIds;
     for (const auto& q : prog.queries) queryIds.insert(q.id);
 
-    // Each query's direct query dependencies, followed through plain statements
-    std::unordered_map<std::string, std::unordered_set<std::string>> deps;
+    std::unordered_map<std::string, std::set<std::string>> deps;
     for (const auto& q : prog.queries) {
         std::unordered_set<std::string> visited;
         std::vector<std::string> work;
@@ -1213,7 +1220,11 @@ std::set<std::string> detectQueryCycles(const Program& prog, std::vector<OpenUIE
             }
         }
     }
+    return deps;
+}
 
+std::set<std::string> detectQueryCycles(const Program& prog, std::vector<OpenUIError>& outErrors) {
+    auto deps = queryDependencies(prog);
     std::set<std::string> inCycle;
     std::unordered_map<std::string, int> color; // 0=unvisited, 1=visiting, 2=done
 

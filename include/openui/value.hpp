@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -13,6 +14,7 @@ namespace openui {
 struct Value;
 struct ComponentInstance;
 struct ActionCall;
+struct Expr;
 struct ActionList;
 
 using Array = std::vector<Value>;
@@ -21,6 +23,10 @@ using Object = std::vector<std::pair<std::string, Value>>; // Insertion-ordered 
 struct ActionCall {
     std::string name; // Without '@', e.g., "ToAssistant", "OpenUrl", "Set", "Reset", "Run", or custom
     std::vector<Value> args;
+    // @Set only: the value expression, evaluated again when the action runs (spec 6.3), and the
+    // @Each variables in scope where it was written. args[1] holds its value at build time.
+    std::shared_ptr<Expr> setValueExpr = nullptr;
+    std::shared_ptr<const std::unordered_map<std::string, Value>> setLocals = nullptr;
 };
 
 struct ActionList {
