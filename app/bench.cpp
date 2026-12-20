@@ -5,6 +5,9 @@
 #include <citro3d.h>
 #include <malloc.h>
 #include <sys/stat.h>
+// libctru defines these as macros, and they clash with InputState's fields
+#undef keysDown
+#undef keysHeld
 #else
 #include <chrono>
 #endif
