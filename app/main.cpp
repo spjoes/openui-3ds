@@ -516,22 +516,10 @@ int main(int argc, char** argv) {
     (void)argCheckAll;
 #endif
 
-    // Benchmark: hold Y while the app starts on a 3DS, or pass --bench to the simulator.
-    // It runs the built-in demos only, so every device streams the same programs.
-    bool runBench = argBench;
-#ifdef __3DS__
-    {
-        InputState atLaunch;
-        canvas.pollInput(atLaunch);
-        runBench = runBench || (atLaunch.keysHeld & InputState::BTN_Y);
-    }
-#endif
-    if (runBench) {
-#ifdef __3DS__
-        bool ok = runBenchmark(canvas, session, renderer, getShowcaseDemos(), true);
-#else
+    // --bench: run the benchmark in app/bench.hpp headless, print the summary and exit.
+    // On a 3DS, hold L and press Y instead (see the main loop).
+    if (argBench) {
         bool ok = runBenchmark(canvas, session, renderer, getShowcaseDemos(), false);
-#endif
         renderer.releaseResources(canvas);
         hardware.shutdown();
         canvas.shutdown();
@@ -553,6 +541,16 @@ int main(int argc, char** argv) {
         canvas.pollInput(input);
         if (input.quitRequested || (input.keysDown & InputState::BTN_START)) {
             break;
+        }
+        // Hold L and press Y: run the benchmark in app/bench.hpp on the built-in demos, show
+        // the summary until START, then go back to the demos
+        if ((input.keysHeld & InputState::BTN_L) && (input.keysDown & InputState::BTN_Y)) {
+            llmHost.cancel();
+            streamer.stop();
+            urlOverlay = loginOverlay = false;
+            if (!runBenchmark(canvas, session, renderer, getShowcaseDemos(), true)) break;
+            loadDemo(demoIdx, true);
+            continue;
         }
 #ifndef __3DS__
         if (!argRecordDir.empty()) {

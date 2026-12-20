@@ -3,7 +3,7 @@
 
 Usage: python3 tools/bench_table.py bench-old3ds.csv bench-new3ds.csv ...
 
-Hold Y while OpenUI 3DS starts to run the benchmark. It writes the CSV to
+Hold L and press Y in OpenUI 3DS to run the benchmark. It writes the CSV to
 sdmc:/3ds/openui3ds/bench-<model>.csv, or bench-<model>-3d.csv with the 3D slider up.
 The numbers here use the same rules as the summary the app shows at the end of a run.
 """

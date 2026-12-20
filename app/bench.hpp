@@ -7,7 +7,7 @@
 
 #include <vector>
 
-// Opt-in benchmark. Hold Y while the app starts on a 3DS, or pass --bench to the simulator.
+// Opt-in benchmark. Hold L and press Y on a 3DS, or pass --bench to the simulator.
 //
 // It streams each built-in demo 16 bytes per frame, the chunk size the app uses for demos,
 // with no network, so every run sees the same input. For every chunk it times parse and
