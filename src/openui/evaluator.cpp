@@ -1260,6 +1260,10 @@ std::set<std::string> detectQueryCycles(const Program& prog, std::vector<OpenUIE
 }
 
 EvalResult evaluateProgram(const EvalContext& ctx) {
+    return evaluateProgram(ctx, nullptr);
+}
+
+EvalResult evaluateProgram(const EvalContext& ctx, const std::function<void(const EvalResult&)>& afterDefaults) {
     EvalResult res;
     if (!ctx.program) return res;
     res.incomplete = ctx.program->incomplete;
@@ -1271,6 +1275,7 @@ EvalResult evaluateProgram(const EvalContext& ctx) {
 
     Evaluator ev(ctx, &res);
     res.stateDefaults = ev.computeStateDefaults();
+    if (afterDefaults) afterDefaults(res);
     res.root = ev.evalEntry();
     ev.collectOrphans();
     return res;

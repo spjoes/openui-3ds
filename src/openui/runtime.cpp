@@ -219,12 +219,9 @@ void Session::reevaluate() {
     ctx.mutationResults = &mutationResults_;
     ctx.isStreaming = streaming_;
 
-    evalResult_ = evaluateProgram(ctx);
-    applyStateDefaults(evalResult_.stateDefaults);
-
-    // Re-run once if defaults populated state keys referenced in the tree
-    ctx.stateStore = &stateStore_;
-    evalResult_ = evaluateProgram(ctx);
+    // The defaults don't read the state store, so they go into it before the tree is built,
+    // which then reads them in one pass.
+    evalResult_ = evaluateProgram(ctx, [this](const EvalResult& r) { applyStateDefaults(r.stateDefaults); });
 }
 
 void Session::tick(uint64_t nowMs) {
