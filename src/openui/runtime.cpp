@@ -162,9 +162,13 @@ void Session::reset() {
     mutationResults_.clear();
     cyclicQueries_.clear();
     emittedEvents_.clear();
+    pendingCalls_.clear();
+    queryInFlight_.clear();
+    mutationInFlight_.clear();
 }
 
 void Session::setProgram(const std::string& fullSource) {
+    dropPendingCalls();
     rawSource_ = fullSource;
     streaming_ = false;
     program_ = parseProgram(fullSource, lib_, false);
@@ -240,6 +244,7 @@ void Session::tick(uint64_t nowMs) {
 
     for (const auto& q : program_.queries) {
         if (!q.refreshExpr || cyclicQueries_.count(q.id) || !queryReady(q)) continue;
+        if (queryInFlight_.count(q.id)) continue;  // a slow tool's refresh waits for its last fetch
         double sec = evaluateStandaloneExpr(q.refreshExpr, ctx).toNumber();
         if (sec <= 0.0) continue;
         uint64_t intervalMs = static_cast<uint64_t>(sec * 1000.0);
@@ -314,7 +319,86 @@ bool Session::validateForm(const std::string& formName,
 }
 
 void Session::registerTool(const std::string& name, ToolHandler handler) {
-    tools_[name] = std::move(handler);
+    tools_[name] = ToolEntry{std::move(handler), nullptr};
+}
+
+void Session::registerAsyncTool(const std::string& name, AsyncToolHandler handler) {
+    tools_[name] = ToolEntry{nullptr, std::move(handler)};
+}
+
+bool Session::invokeTool(const ToolEntry& tool, ToolCallId id, const Value& args, ToolCallResult& out) {
+    if (tool.sync) {
+        out = tool.sync(args);
+        pendingCalls_.erase(id);
+        return true;
+    }
+    pendingCalls_[id].inHandler = true;
+    tool.async(id, args);
+    auto it = pendingCalls_.find(id);
+    if (it == pendingCalls_.end()) return false;
+    it->second.inHandler = false;
+    if (!it->second.completed) return false;
+    out = std::move(it->second.result);
+    pendingCalls_.erase(it);
+    return true;
+}
+
+void Session::dropPendingCalls() {
+    // A query that was in flight runs again for the new program, even with the same arguments.
+    // A mutation that was in flight goes back to idle, and the rest of its action never runs.
+    for (const auto& kv : queryInFlight_) lastQueryArgsJson_.erase(kv.first);
+    for (const auto& kv : mutationInFlight_) mutationResults_.erase(kv.first);
+    pendingCalls_.clear();
+    queryInFlight_.clear();
+    mutationInFlight_.clear();
+}
+
+bool Session::completeToolCall(ToolCallId id, ToolCallResult result) {
+    auto it = pendingCalls_.find(id);
+    if (it == pendingCalls_.end()) return false;
+    if (it->second.inHandler) {
+        if (it->second.completed) return false;
+        it->second.completed = true;
+        it->second.result = std::move(result);
+        return true;
+    }
+    PendingCall call = std::move(it->second);
+    pendingCalls_.erase(it);
+
+    // Calls never start while streaming, so a stream replaced the program since this one began
+    if (streaming_) {
+        dropPendingCalls();
+        return false;
+    }
+
+    if (!call.isMutation) {
+        // Spec 6.1: a result for stale arguments is discarded. The latest fetch is the only one
+        // that may land, and starting one for new arguments replaced this call.
+        auto qi = queryInFlight_.find(call.statementId);
+        if (qi == queryInFlight_.end() || qi->second != id) return false;
+        queryInFlight_.erase(qi);
+        if (applyQueryResult(call.statementId, call.toolName, std::move(result))) {
+            reevaluate();
+            runQueries(false);  // queries that read it run again, or for the first time
+        }
+        return true;
+    }
+
+    auto mi = mutationInFlight_.find(call.statementId);
+    if (mi == mutationInFlight_.end() || mi->second != id) return false;
+    mutationInFlight_.erase(mi);
+    bool ok = applyMutationResult(call.statementId, std::move(result));
+    // Spec 6.3: the action awaited this mutation. It goes on if it succeeded and stops if not.
+    if (ok && call.resumesAction) runActionSteps(call.remainingSteps, 0, call.formName);
+    return true;
+}
+
+bool Session::isQueryLoading(const std::string& queryId) const {
+    return queryInFlight_.count(queryId) && !queryResults_.count(queryId);
+}
+
+bool Session::isQueryRefetching(const std::string& queryId) const {
+    return queryInFlight_.count(queryId) && queryResults_.count(queryId);
 }
 
 bool Session::queryReady(const QueryDef& q) const {
@@ -384,23 +468,38 @@ bool Session::runSingleQuery(const QueryDef& q, bool force) {
         return false;
     }
 
-    ToolCallResult res = it->second(argsVal);
-    if (res.ok) {
-        queryResults_[q.id] = std::move(res.data);
-        return true;
-    } else {
-        OpenUIError err;
-        err.source = "query";
-        err.code = "tool-error";
-        err.statementId = q.id;
-        err.toolName = toolName;
-        err.message = res.error;
-        evalResult_.errors.push_back(std::move(err));
-        return false;
-    }
+    // Spec 6.1: while it's in flight, the previous result (or the defaults) stays visible
+    ToolCallId id = nextCallId_++;
+    PendingCall& pc = pendingCalls_[id];
+    pc.statementId = q.id;
+    pc.toolName = toolName;
+    queryInFlight_[q.id] = id;
+    ToolCallResult res;
+    if (!invokeTool(it->second, id, argsVal, res)) return false;
+    auto qi = queryInFlight_.find(q.id);
+    if (qi != queryInFlight_.end() && qi->second == id) queryInFlight_.erase(qi);
+    return applyQueryResult(q.id, toolName, std::move(res));
 }
 
-bool Session::runSingleMutation(const MutationDef& m) {
+bool Session::applyQueryResult(const std::string& queryId, const std::string& toolName, ToolCallResult res) {
+    if (res.ok) {
+        queryResults_[queryId] = std::move(res.data);
+        return true;
+    }
+    OpenUIError err;
+    err.source = "query";
+    err.code = "tool-error";
+    err.statementId = queryId;
+    err.toolName = toolName;
+    err.message = res.error;
+    evalResult_.errors.push_back(std::move(err));
+    return false;
+}
+
+Session::RunOutcome Session::runSingleMutation(const MutationDef& m, ToolCallId* pendingId) {
+    // Spec 6.2: while loading, a second run is rejected
+    if (mutationInFlight_.count(m.id)) return RunOutcome::Failed;
+
     EvalContext ctx;
     ctx.program = &program_;
     ctx.library = &lib_;
@@ -421,27 +520,49 @@ bool Session::runSingleMutation(const MutationDef& m) {
             {"error", Value::makeString("Unknown tool: " + toolName)}
         });
         reevaluate();
-        return false;
+        return RunOutcome::Failed;
     }
 
-    ToolCallResult res = it->second(argsVal);
+    ToolCallId id = nextCallId_++;
+    PendingCall& pc = pendingCalls_[id];
+    pc.isMutation = true;
+    pc.statementId = m.id;
+    pc.toolName = toolName;
+    ToolCallResult res;
+    if (invokeTool(it->second, id, argsVal, res)) {
+        return applyMutationResult(m.id, std::move(res)) ? RunOutcome::Succeeded : RunOutcome::Failed;
+    }
+
+    // Spec 6.2: status is loading until the result arrives. The last data stays readable.
+    mutationInFlight_[m.id] = id;
+    auto prev = mutationResults_.find(m.id);
+    const Value* prevData = prev != mutationResults_.end() ? prev->second.getField("data") : nullptr;
+    mutationResults_[m.id] = Value::makeObject({
+        {"status", Value::makeString("loading")},
+        {"data", prevData ? *prevData : Value::makeNull()},
+        {"error", Value::makeNull()}
+    });
+    reevaluate();
+    if (pendingId) *pendingId = id;
+    return RunOutcome::Pending;
+}
+
+bool Session::applyMutationResult(const std::string& mutationId, ToolCallResult res) {
     if (res.ok) {
-        mutationResults_[m.id] = Value::makeObject({
+        mutationResults_[mutationId] = Value::makeObject({
             {"status", Value::makeString("success")},
             {"data", std::move(res.data)},
             {"error", Value::makeNull()}
         });
-        reevaluate();
-        return true;
     } else {
-        mutationResults_[m.id] = Value::makeObject({
+        mutationResults_[mutationId] = Value::makeObject({
             {"status", Value::makeString("error")},
             {"data", Value::makeNull()},
             {"error", Value::makeString(res.error)}
         });
-        reevaluate();
-        return false;
     }
+    reevaluate();
+    return res.ok;
 }
 
 Value Session::buildFormStateSnapshot(const std::string& formName) const {
@@ -492,7 +613,12 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
         }
     }
 
-    for (const auto& a : actions.actions) {
+    return runActionSteps(actions.actions, 0, formName);
+}
+
+bool Session::runActionSteps(const std::vector<ActionCall>& steps, size_t from, const std::string& formName) {
+    for (size_t i = from; i < steps.size(); ++i) {
+        const ActionCall& a = steps[i];
         if (a.name == "Set") {
             if (a.args.size() >= 2 && a.args[0].isString()) {
                 // Spec 6.3: the value is evaluated when the action runs, so it sees what earlier
@@ -521,8 +647,20 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
                 for (const auto& m : program_.mutations) {
                     if (m.id == refId) {
                         handled = true;
-                        if (!runSingleMutation(m)) {
+                        ToolCallId pendingId = 0;
+                        RunOutcome r = runSingleMutation(m, &pendingId);
+                        if (r == RunOutcome::Failed) {
                             return false; // Spec 6.3: failed mutation stops remaining actions
+                        }
+                        if (r == RunOutcome::Pending) {
+                            // Spec 6.3: a mutation run is awaited. The rest runs when it succeeds.
+                            auto pit = pendingCalls_.find(pendingId);
+                            if (pit != pendingCalls_.end() && i + 1 < steps.size()) {
+                                pit->second.resumesAction = true;
+                                pit->second.remainingSteps.assign(steps.begin() + static_cast<std::ptrdiff_t>(i) + 1, steps.end());
+                                pit->second.formName = formName;
+                            }
+                            return true;
                         }
                         break;
                     }
@@ -567,8 +705,8 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
             ev.type = a.name;
             ev.humanFriendlyMessage = "";
             ev.params = Value::makeObject();
-            for (size_t i = 0; i < as->params.size() && i < a.args.size(); ++i) {
-                ev.params.setField(as->params[i].name, a.args[i]);
+            for (size_t p = 0; p < as->params.size() && p < a.args.size(); ++p) {
+                ev.params.setField(as->params[p].name, a.args[p]);
             }
             ev.formName = formName;
             ev.formState = buildFormStateSnapshot(formName);

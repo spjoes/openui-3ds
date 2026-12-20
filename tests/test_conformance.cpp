@@ -289,6 +289,122 @@ static void runUnitTests() {
     const Value* tc = tSess.rootTree().getProp("children");
     assert(tc && tc->isArray() && (*tc->arrVal)[0].getPropNumber("value") == 83.0);
 
+    // Async tools (spec 6.1 to 6.3): the handler returns at once and the host delivers the result
+    // later with completeToolCall
+    {
+        struct Call { ToolCallId id; Value args; };
+        std::vector<Call> calls;
+        auto later = [&](ToolCallId id, const Value& args) { calls.push_back({id, args}); };
+        auto ok = [](Value data) { return ToolCallResult{true, std::move(data), ""}; };
+        auto textAt = [](const Session& s, size_t i) {
+            return (*s.rootTree().getProp("children")->arrVal)[i].getPropString("text");
+        };
+
+        // A pending query shows its defaults, then its result
+        Session s(lib);
+        s.registerAsyncTool("lookup", later);
+        const std::string prog = "$city = \"Kyoto\"\n"
+                                 "w = Query(\"lookup\", {city: $city}, {summary: \"...\"})\n"
+                                 "root = Stack([Text(w.summary)])\n";
+        s.setProgram(prog);
+        assert(calls.size() == 1 && textAt(s, 0) == "...");
+        assert(s.isQueryLoading("w") && !s.isQueryRefetching("w") && s.pendingToolCalls() == 1);
+        assert(s.completeToolCall(calls[0].id, ok(Value::makeObject({{"summary", Value::makeString("Kyoto: rain")}}))));
+        assert(textAt(s, 0) == "Kyoto: rain" && !s.isQueryLoading("w") && s.pendingToolCalls() == 0);
+        assert(!s.completeToolCall(calls[0].id, ok(Value::makeObject())));  // delivered once only
+
+        // A stale result is discarded; the previous result stays visible while a fetch is in flight
+        s.setState("$city", Value::makeString("Oslo"));
+        s.setState("$city", Value::makeString("Lima"));
+        assert(calls.size() == 3 && s.isQueryRefetching("w") && textAt(s, 0) == "Kyoto: rain");
+        assert(!s.completeToolCall(calls[1].id, ok(Value::makeObject({{"summary", Value::makeString("Oslo: snow")}}))));
+        assert(textAt(s, 0) == "Kyoto: rain");
+        assert(s.completeToolCall(calls[2].id, ok(Value::makeObject({{"summary", Value::makeString("Lima: sun")}}))));
+        assert(textAt(s, 0) == "Lima: sun" && s.pendingToolCalls() == 0);
+
+        // A timed refresh doesn't start a second fetch while one is in flight
+        calls.clear();
+        Session r(lib);
+        r.registerAsyncTool("lookup", later);
+        r.setProgram("w = Query(\"lookup\", {}, {n: 0}, 1)\nroot = Stack([Text(\"\" + w.n)])\n");
+        r.tick(1000);
+        r.tick(5000);
+        assert(calls.size() == 1);
+
+        // A dependent query waits for its async prerequisite
+        calls.clear();
+        std::vector<double> secondSeen;
+        Session d(lib);
+        d.registerAsyncTool("first", later);
+        d.registerTool("second", [&](const Value& args) {
+            double v = args.getField("value") ? args.getField("value")->toNumber() : -1;
+            secondSeen.push_back(v);
+            return ToolCallResult{true, Value::makeObject({{"value", Value::makeNumber(v * 10)}}), ""};
+        });
+        d.setProgram("b = Query(\"second\", {value: a.value}, {value: 0})\n"
+                     "a = Query(\"first\", {}, {value: 1})\n"
+                     "root = Stack([Text(\"\" + b.value)])\n");
+        assert(calls.size() == 1 && secondSeen.empty() && textAt(d, 0) == "0");
+        assert(d.completeToolCall(calls[0].id, ok(Value::makeObject({{"value", Value::makeNumber(7)}}))));
+        assert(secondSeen.size() == 1 && secondSeen[0] == 7.0 && textAt(d, 0) == "70");
+
+        // An action pauses on an async mutation and continues when it succeeds. A second run
+        // while it's loading is rejected (spec 6.2).
+        calls.clear();
+        Session m(lib);
+        m.registerAsyncTool("save", later);
+        const std::string mProg = "$done = \"no\"\n"
+                                  "save = Mutation(\"save\", {})\n"
+                                  "root = Stack([Text(save.status), Text($done)])\n";
+        m.setProgram(mProg);
+        ActionList saveThenSet;
+        saveThenSet.actions.push_back({"Run", {Value::makeString("save")}});
+        saveThenSet.actions.push_back({"Set", {Value::makeString("$done"), Value::makeString("yes")}});
+        assert(m.dispatchAction(saveThenSet));
+        assert(calls.size() == 1 && textAt(m, 0) == "loading" && m.getState("$done").strVal == "no");
+        assert(!m.dispatchAction(saveThenSet) && calls.size() == 1);
+        assert(m.completeToolCall(calls[0].id, ok(Value::makeObject())));
+        assert(textAt(m, 0) == "success" && m.getState("$done").strVal == "yes" && textAt(m, 1) == "yes");
+
+        // An action stops after an async mutation fails
+        m.setState("$done", Value::makeString("no"));
+        assert(m.dispatchAction(saveThenSet) && calls.size() == 2 && textAt(m, 0) == "loading");
+        assert(m.completeToolCall(calls[1].id, ToolCallResult{false, Value::makeNull(), "offline"}));
+        assert(textAt(m, 0) == "error" && m.getState("$done").strVal == "no");
+
+        // A late result after reset() or setProgram() is ignored
+        calls.clear();
+        Session l(lib);
+        l.registerAsyncTool("lookup", later);
+        l.registerAsyncTool("save", later);
+        l.setProgram(prog);
+        l.reset();
+        assert(!l.completeToolCall(calls[0].id, ok(Value::makeObject({{"summary", Value::makeString("old")}}))));
+        assert(l.pendingToolCalls() == 0);
+        const std::string lProg = "$city = \"Kyoto\"\n$done = \"no\"\n"
+                                  "w = Query(\"lookup\", {city: $city}, {summary: \"...\"})\n"
+                                  "save = Mutation(\"save\", {})\n"
+                                  "root = Stack([Text(w.summary), Text(save.status), Text($done)])\n";
+        l.setProgram(lProg);
+        assert(calls.size() == 2);
+        assert(l.dispatchAction(saveThenSet) && calls.size() == 3);
+        l.setProgram(lProg);  // the query in flight runs again for the new program
+        assert(calls.size() == 4 && l.pendingToolCalls() == 1);
+        assert(!l.completeToolCall(calls[1].id, ok(Value::makeObject({{"summary", Value::makeString("old")}}))));
+        assert(!l.completeToolCall(calls[2].id, ok(Value::makeObject())));
+        assert(textAt(l, 0) == "..." && textAt(l, 1) == "idle" && textAt(l, 2) == "no" && l.getState("$done").strVal == "no");
+        assert(l.completeToolCall(calls[3].id, ok(Value::makeObject({{"summary", Value::makeString("new")}}))));
+        assert(textAt(l, 0) == "new");
+
+        // A sync tool and an async tool that completes inside its handler behave the same
+        Session i(lib);
+        i.registerAsyncTool("lookup", [&](ToolCallId id, const Value&) {
+            assert(i.completeToolCall(id, ToolCallResult{true, Value::makeObject({{"summary", Value::makeString("now")}}), ""}));
+        });
+        i.setProgram(prog);
+        assert(textAt(i, 0) == "now" && i.pendingToolCalls() == 0);
+    }
+
     // \uXXXX surrogate pairs combine into one code point (4-byte UTF-8), in JSON and in
     // OpenUI Lang string literals; an unpaired surrogate becomes U+FFFD
     Value js;
