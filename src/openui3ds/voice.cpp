@@ -290,7 +290,7 @@ bool Transcriber::poll() {
     while (CURLMsg* msg = curl_multi_info_read(multi_, &queued)) {
         if (msg->msg != CURLMSG_DONE) continue;
         if (msg->data.result != CURLE_OK) {
-            error_ = curl_easy_strerror(msg->data.result);
+            error_ = curlErrorText(msg->data.result);
             cancel();
             return true;
         }

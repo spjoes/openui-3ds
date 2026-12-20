@@ -339,7 +339,9 @@ while (true) {
 
 ### TLS certificates
 
-`3ds-mbedtls` has no certificate store of its own, and the 3DS's built-in one is too old for today's sites. Luma3DS and Homebrew Menu 2.4.2 and later ship Mozilla's bundle at `sdmc:/config/ssl/cacert.pem`. The app checks certificates against that file, or against `sdmc:/3ds/openui3ds/cacert.pem` if you put one there. With neither file, HTTPS still works but doesn't check certificates. If `sdmc:/config/ssl/cacert.pem` is missing, update Luma3DS.
+Every HTTPS request checks the server's certificate and host name. `3ds-mbedtls` has no certificate store of its own, and the 3DS's built-in one is too old for today's sites. Luma3DS and Homebrew Menu 2.4.2 and later ship Mozilla's bundle at `sdmc:/config/ssl/cacert.pem`. The app checks certificates against that file, or against `sdmc:/3ds/openui3ds/cacert.pem` if you put one there.
+
+With neither file, HTTPS requests fail with "No CA bundle", and the app sends nothing. To fix it, update Luma3DS, or copy Mozilla's [`cacert.pem`](https://curl.se/ca/cacert.pem) to `sdmc:/3ds/openui3ds/`.
 
 ### Image limits
 

@@ -653,7 +653,7 @@ bool ChatGPTOAuth::postTokenRequest(const std::string& formBody, OAuthTokens& ou
     curl_easy_cleanup(curl);
 
     if (res != CURLE_OK) {
-        outError = curl_easy_strerror(res);
+        outError = curlErrorText(res);
         return false;
     }
 

@@ -244,7 +244,7 @@ void ImageCache::pumpDownloads() {
             if (res == CURLE_WRITE_ERROR && e.bytes.size() >= MAX_DOWNLOAD_BYTES / 2) {
                 fail(e, "Image too large");
             } else if (res != CURLE_OK) {
-                fail(e, code >= 400 ? ("HTTP " + std::to_string(code)) : curl_easy_strerror(res));
+                fail(e, code >= 400 ? ("HTTP " + std::to_string(code)) : curlErrorText(res));
             } else {
                 e.needsDecode = true;
             }

@@ -91,25 +91,27 @@ void applyTlsOptions(CURL* easy) {
 #ifdef __3DS__
     // 3ds-mbedtls has no CA store of its own. Luma3DS and the Homebrew Menu (2.4.2+) ship
     // Mozilla's bundle at sdmc:/config/ssl/cacert.pem for curl-based homebrew, so use that,
-    // or one placed in our own folder. Without either, HTTPS still works but unverified.
-    // Checked once: the SD card doesn't change while the app runs.
+    // or one placed in our own folder. Without either, point curl at our folder anyway: the
+    // file is missing, so the request fails with CURLE_SSL_CACERT_BADFILE instead of sending
+    // an API key to a server nobody checked. Checked once: the SD card doesn't change while
+    // the app runs.
     static const char* const caBundle = []() -> const char* {
         for (const char* path : {"sdmc:/config/ssl/cacert.pem", "sdmc:/3ds/openui3ds/cacert.pem"}) {
             if (std::ifstream(path).good()) return path;
         }
-        return nullptr;
+        return "sdmc:/3ds/openui3ds/cacert.pem";
     }();
-    if (caBundle) {
-        curl_easy_setopt(easy, CURLOPT_CAINFO, caBundle);
-        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 1L);
-        curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 2L);
-        return;
-    }
-    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 0L);
-#else
-    (void)easy;
+    curl_easy_setopt(easy, CURLOPT_CAINFO, caBundle);
 #endif
+    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(easy, CURLOPT_SSL_VERIFYHOST, 2L);
+}
+
+std::string curlErrorText(int code) {
+    if (code == CURLE_SSL_CACERT_BADFILE) {
+        return "No CA bundle: add sdmc:/3ds/openui3ds/cacert.pem";
+    }
+    return curl_easy_strerror(static_cast<CURLcode>(code));
 }
 
 HttpStreamClient::~HttpStreamClient() {
@@ -229,7 +231,7 @@ void HttpStreamClient::poll(openui::Session& session) {
         int msgsLeft = 0;
         while (CURLMsg* msg = curl_multi_info_read(multi_, &msgsLeft)) {
             if (msg->msg == CURLMSG_DONE && msg->data.result != CURLE_OK) {
-                lastError_ = curl_easy_strerror(msg->data.result);
+                lastError_ = curlErrorText(msg->data.result);
             }
         }
         if (lastError_.empty() && easy_) {

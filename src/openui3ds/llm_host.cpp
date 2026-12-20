@@ -160,7 +160,7 @@ bool LLMHost::fetchAvailableModels() {
     curl_easy_cleanup(curl);
 
     if (res != CURLE_OK || httpCode >= 400) {
-        lastError_ = (res != CURLE_OK) ? curl_easy_strerror(res)
+        lastError_ = (res != CURLE_OK) ? curlErrorText(res)
                                        : ("Models HTTP " + std::to_string(httpCode));
         return false;
     }

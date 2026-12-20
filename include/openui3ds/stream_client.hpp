@@ -12,8 +12,12 @@ struct curl_slist;
 
 namespace openui3ds {
 
-// TLS settings shared by every HTTPS request (on 3DS: SD-card CA bundle if present).
+// TLS settings shared by every HTTPS request. Every request verifies the server's certificate
+// and host name. On a 3DS the CA bundle comes from the SD card. Without one, HTTPS requests fail.
 void applyTlsOptions(CURL* easy);
+
+// curl_easy_strerror, except that a missing CA bundle says how to add one. Takes a CURLcode.
+std::string curlErrorText(int code);
 
 // Feeds a program into a Session a few characters at a time, to show progressive rendering
 // without a network.
