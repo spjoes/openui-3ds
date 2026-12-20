@@ -21,6 +21,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libcurl4-openssl-dev
       - name: Render every demo, example and component headless
         run: make -f Makefile.host CXX=g++ render-check
+      - name: Run the benchmark once in the simulator
+        # Checks the code path only. Published numbers come from real 3DS hardware.
+        run: cd build && SDL_VIDEODRIVER=dummy timeout 300 ./openui3ds_sim --bench
       - name: Streaming and interactions through the renderer
         # Final frame streamed = one-shot render; controls used mid-stream keep their values;
         # the 12 official interaction cases pass by tapping the drawn widgets.

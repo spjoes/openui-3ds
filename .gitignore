@@ -31,3 +31,6 @@ video/
 web/dist/
 node_modules/
 build-asan/
+
+# Benchmark output (app/bench.hpp)
+bench-*.csv

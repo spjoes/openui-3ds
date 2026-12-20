@@ -70,8 +70,8 @@ $(BUILD)/test_conformance: $(CORE_OBJS) $(TEST_SRCS) $(HEADERS) | $(BUILD)
 
 sim: $(BUILD)/openui3ds_sim
 
-$(BUILD)/openui3ds_sim: $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp $(HEADERS) | $(BUILD)
-	$(CXX) $(CXXFLAGS) $(SDL2_CFLAGS) $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp $(SDL2_LIBS) -lcurl -o $@
+$(BUILD)/openui3ds_sim: $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp app/bench.cpp $(HEADERS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) $(SDL2_CFLAGS) $(CORE_OBJS) $(RENDER_SRCS) app/main.cpp app/screens.cpp app/bench.cpp $(SDL2_LIBS) -lcurl -o $@
 
 # Stream every demo and example through the renderer (1 byte at a time and in random chunks)
 # and check the final frame matches a one-shot render, draw call for draw call.

@@ -1,3 +1,4 @@
+#include "app/bench.hpp"
 #include "app/demos.hpp"
 #include "app/screens.hpp"
 #include "openui/runtime.hpp"
@@ -83,7 +84,8 @@ int main(int argc, char** argv) {
     // Desktop flags: --demo <n|name>, --file <program.oui>, --inspector, --setup [step], --voice,
     //                --screenshot <out.bmp>, --shot-delay <ms>, --check-all, --render-dir <dir>,
     //                --record <dir> <ms> (stream the demo and save a BMP every 50 ms, for GIFs),
-    //                --taps "x,y;x,y" (tap the touchscreen at these points before the screenshot)
+    //                --taps "x,y;x,y" (tap the touchscreen at these points before the screenshot),
+    //                --bench (run the benchmark in app/bench.hpp, print the summary and exit)
     std::string argDemo, argFile, argShot, argRecordDir;
     int argShotDelayMs = 0;
     int argRecordMs = 0;
@@ -92,6 +94,7 @@ int main(int argc, char** argv) {
     std::string argRenderDir;
     bool argInspector = false;
     bool argVoice = false;
+    bool argBench = false;
     int argSetup = -1;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
@@ -115,6 +118,7 @@ int main(int argc, char** argv) {
         else if (a == "--check-all") argCheckAll = true;
         else if (a == "--render-dir" && i + 1 < argc) argRenderDir = argv[++i];
         else if (a == "--voice") argVoice = true;
+        else if (a == "--bench") argBench = true;
         else if (a == "--setup") {
             argSetup = 0;
             if (i + 1 < argc && std::isdigit(static_cast<unsigned char>(argv[i + 1][0]))) argSetup = std::atoi(argv[++i]) - 1;
@@ -511,6 +515,29 @@ int main(int argc, char** argv) {
 #else
     (void)argCheckAll;
 #endif
+
+    // Benchmark: hold Y while the app starts on a 3DS, or pass --bench to the simulator.
+    // It runs the built-in demos only, so every device streams the same programs.
+    bool runBench = argBench;
+#ifdef __3DS__
+    {
+        InputState atLaunch;
+        canvas.pollInput(atLaunch);
+        runBench = runBench || (atLaunch.keysHeld & InputState::BTN_Y);
+    }
+#endif
+    if (runBench) {
+#ifdef __3DS__
+        bool ok = runBenchmark(canvas, session, renderer, getShowcaseDemos(), true);
+#else
+        bool ok = runBenchmark(canvas, session, renderer, getShowcaseDemos(), false);
+#endif
+        renderer.releaseResources(canvas);
+        hardware.shutdown();
+        canvas.shutdown();
+        HttpStreamClient::shutdownNetwork();
+        return ok ? 0 : 1;
+    }
 
     // Start by streaming the first demo (or render it at once for a screenshot)
     loadDemo(startDemo, argShot.empty() || !argRecordDir.empty());
