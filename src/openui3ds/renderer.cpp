@@ -257,7 +257,9 @@ void Renderer::drawTopHeader(Canvas& canvas, const openui::Session& session, flo
     canvas.drawRect(0, 0, TOP_SCREEN_W, HEADER_H, theme_.surface, 0.0f);
     canvas.drawRect(0, HEADER_H - 1, TOP_SCREEN_W, 1, theme_.border, 0.0f);
 
-    Color dotCol = (session.isStreaming() || loading_) ? theme_.warning : theme_.success;
+    // Amber while a stream or a tool call is still to arrive (spec 6.1 loading and refetching)
+    bool waiting = session.isStreaming() || loading_ || session.pendingToolCalls() > 0;
+    Color dotCol = waiting ? theme_.warning : theme_.success;
     canvas.drawCircle(10, 10, 3.5f, dotCol, 0.0f);
 
     char rightBuf[64];
@@ -272,6 +274,7 @@ void Renderer::drawTopHeader(Canvas& canvas, const openui::Session& session, flo
 
     std::string title = statusLeft_;
     if (session.isStreaming()) title += " [STREAMING]";
+    else if (session.pendingToolCalls() > 0) title += " [LOADING]";
     float maxTitleW = TOP_SCREEN_W - rw - 32.0f;
     canvas.drawText(19, 5, 0.44f, theme_.textPrimary, truncateText(canvas, title, 0.44f, maxTitleW), 0.0f);
 }
