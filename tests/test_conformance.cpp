@@ -4,6 +4,7 @@
 #include "openui/runtime.hpp"
 #include "openui/schema.hpp"
 #include "openui/value.hpp"
+#include "app/demos.hpp"
 #include "openui3ds/markdown.hpp"
 #include "openui3ds/normalize.hpp"
 #include "openui3ds/sse_decoder.hpp"
@@ -1037,6 +1038,273 @@ static int testSseDecoder() {
     return failures;
 }
 
+// Incremental streaming (StreamingParser reuses work, Session builds the tree once) against the
+// full recompute it replaced: the whole buffer prepared and parsed per chunk, a batch parse at
+// the end, and every program evaluated twice with the state defaults applied in between. Each
+// program streams in random chunk sizes, and every intermediate and final result must match.
+namespace incremental {
+
+std::string dumpExpr(const ExprPtr& e) {
+    if (!e) return "~";
+    std::string out = "(" + std::to_string(static_cast<int>(e->kind)) + " " + escapeJsonString(e->strVal) + " " +
+                      jsNumberToString(e->numVal) + (e->boolVal ? " T" : " F");
+    for (const auto& a : e->args) out += " " + dumpExpr(a);
+    for (const auto& kv : e->entries) out += " " + kv.first + ":" + dumpExpr(kv.second);
+    return out + " L" + dumpExpr(e->left) + " R" + dumpExpr(e->right) + " X" + dumpExpr(e->third) + ")";
+}
+
+std::string dumpValue(const Value& v) {
+    switch (v.kind) {
+        case ValueKind::Null: return "null";
+        case ValueKind::Unresolved: return "unresolved";
+        case ValueKind::Bool: return v.boolVal ? "true" : "false";
+        case ValueKind::Number: return jsNumberToString(v.numVal);
+        case ValueKind::String: return escapeJsonString(v.strVal);
+        case ValueKind::Binding: return "bind:" + (v.bindVal ? v.bindVal->stateName : "~");
+        case ValueKind::Array: {
+            std::string out = "[";
+            if (v.arrVal) for (const auto& x : *v.arrVal) out += dumpValue(x) + ",";
+            return out + "]";
+        }
+        case ValueKind::Object: {
+            std::string out = "{";
+            if (v.objVal) for (const auto& kv : *v.objVal) out += kv.first + ":" + dumpValue(kv.second) + ",";
+            return out + "}";
+        }
+        case ValueKind::Component: {
+            if (!v.compVal) return "comp~";
+            std::string out = v.compVal->type + "#" + v.compVal->statementId + "(";
+            for (const auto& kv : v.compVal->props) out += kv.first + ":" + dumpValue(kv.second) + ",";
+            return out + ")";
+        }
+        case ValueKind::Action: {
+            std::string out = "act[";
+            if (v.actVal)
+                for (const auto& a : v.actVal->actions) {
+                    out += "@" + a.name + "(";
+                    for (const auto& x : a.args) out += dumpValue(x) + ",";
+                    out += ")" + (a.setValueExpr ? dumpExpr(a.setValueExpr) : "");
+                    if (a.setLocals)
+                        for (const auto& kv : std::map<std::string, Value>(a.setLocals->begin(), a.setLocals->end()))
+                            out += " " + kv.first + "=" + dumpValue(kv.second);
+                }
+            return out + "]";
+        }
+    }
+    return "?";
+}
+
+std::string dumpErrors(const std::vector<OpenUIError>& errs) {
+    std::string out;
+    for (const auto& e : errs)
+        out += e.source + "|" + e.code + "|" + e.statementId + "|" + e.component + "|" + e.path + "|" + e.message +
+               "|" + e.hint + "|" + e.toolName + "|" + e.severity + "\n";
+    return out;
+}
+
+std::string dumpProgram(const Program& p) {
+    std::string out = "entry=" + p.entryId + (p.hasRootStmt ? " root" : "") + (p.usedFallbackEntry ? " fallback" : "") +
+                      (p.incomplete ? " incomplete" : "") + "\n";
+    for (const auto& id : p.statementOrder) {
+        auto it = p.statements.find(id);
+        if (it == p.statements.end()) {
+            out += id + " missing\n";
+            continue;
+        }
+        const Statement& st = it->second;
+        out += st.id + " k" + std::to_string(static_cast<int>(st.kind)) + (st.fromPending ? " pending" : "") +
+               (st.tooDeep ? " deep" : "") + " partial=" + st.partialStateName + " " + dumpExpr(st.expr) + "\n";
+    }
+    if (p.statements.size() != p.statementOrder.size()) out += "statement count differs from order\n";
+    for (const auto& q : p.queries) out += "query " + q.id + "\n";
+    for (const auto& m : p.mutations) out += "mutation " + m.id + "\n";
+    return out + dumpErrors(p.parseErrors);
+}
+
+template <class Map>
+std::string dumpMap(const Map& m) {
+    std::string out;
+    for (const auto& kv : std::map<std::string, Value>(m.begin(), m.end())) out += kv.first + "=" + dumpValue(kv.second) + ";";
+    return out;
+}
+
+std::string dumpSet(const std::set<std::string>& s) {
+    std::string out;
+    for (const auto& x : s) out += x + ",";
+    return out;
+}
+
+std::string dumpEval(const EvalResult& r) {
+    return dumpValue(r.root) + "\n" + dumpErrors(r.errors) + "unresolved " + dumpSet(r.unresolved) + "\norphans " +
+           dumpSet(r.orphans) + "\ndefaults " + dumpMap(r.stateDefaults) + (r.incomplete ? "\nincomplete" : "");
+}
+
+// Session::reevaluate as it was: evaluate, apply the defaults, evaluate again
+EvalResult twoPassEval(const Program& p, const LibrarySpec& lib, std::unordered_map<std::string, Value>& store,
+                       bool streaming) {
+    static const std::unordered_map<std::string, Value> none;
+    EvalContext ctx{&p, &lib, &store, &none, &none, streaming};
+    EvalResult first = evaluateProgram(ctx);
+    for (const auto& kv : first.stateDefaults) store[kv.first] = kv.second;
+    for (auto it = store.begin(); it != store.end();) {
+        if (!first.stateDefaults.count(it->first)) it = store.erase(it);
+        else ++it;
+    }
+    return evaluateProgram(ctx);
+}
+
+// Returns the first difference, or "" when every step matched
+std::string streamAndCompare(const std::string& src, const LibrarySpec& lib, std::mt19937& rng, size_t maxChunk) {
+    Session session(lib);
+    StreamingParser ref(lib);
+    ref.setReuseWork(false);
+    StreamingSourcePrep prep;
+    std::unordered_map<std::string, Value> refStore;
+    std::string raw;
+    auto mismatch = [&](const char* what, const std::string& a, const std::string& b) {
+        return std::string(what) + " differs after " + std::to_string(raw.size()) + " bytes of " +
+               escapeJsonString(src.substr(0, 120)) + "\n    new: " + escapeJsonString(a.substr(0, 400)) +
+               "\n    ref: " + escapeJsonString(b.substr(0, 400)) + "\n";
+    };
+    for (size_t pos = 0; pos < src.size();) {
+        size_t n = 1 + static_cast<size_t>(rng() % maxChunk);
+        std::string chunk = src.substr(pos, n);
+        pos += n;
+        raw += chunk;
+        std::string want = prepareSourceText(raw, true);
+        std::string got = prep.update(raw, true);
+        if (got != want) return mismatch("prepared text", got, want);
+
+        session.pushChunk(chunk);
+        Program refProg = ref.push(chunk);
+        std::string a = dumpProgram(session.program()), b = dumpProgram(refProg);
+        if (a != b) return mismatch("program", a, b);
+        EvalResult refEval = twoPassEval(refProg, lib, refStore, true);
+        a = dumpEval(session.lastEval());
+        b = dumpEval(refEval);
+        if (a != b) return mismatch("evaluation", a, b);
+        a = dumpMap(session.stateStore());
+        b = dumpMap(refStore);
+        if (a != b) return mismatch("state store", a, b);
+    }
+    std::string got = prep.update(raw, false), want = prepareSourceText(raw, false);
+    if (got != want) return mismatch("final prepared text", got, want);
+
+    session.finishStream();
+    Program refProg = ref.finish();
+    std::string a = dumpProgram(session.program()), b = dumpProgram(refProg);
+    if (a != b) return mismatch("final program", a, b);
+    b = dumpProgram(parseProgram(raw, lib, false));
+    if (a != b) return mismatch("final program against a batch parse", a, b);
+    // finishStream also runs queries, which can change what the tree reads
+    if (refProg.queries.empty() && refProg.mutations.empty()) {
+        EvalResult refEval = twoPassEval(refProg, lib, refStore, false);
+        a = dumpEval(session.lastEval());
+        b = dumpEval(refEval);
+        if (a != b) return mismatch("final evaluation", a, b);
+    }
+    Session batch(lib);
+    batch.setProgram(raw);
+    a = dumpEval(session.lastEval());
+    b = dumpEval(batch.lastEval());
+    if (a != b) return mismatch("final evaluation against a batch session", a, b);
+    return "";
+}
+
+} // namespace incremental
+
+static int testIncrementalStreaming(const fs::path& fixturesRoot) {
+    std::vector<std::string> corpus = {
+        // Content markers (spec/prompt.md 7.3): the last content section wins
+        "Some intro text\n]]>openui:content\nroot = Stack([a])\na = TextContent(\"one\")\n]]>openui:end\nchatter\n"
+        "]]>openui:content\nroot = Stack([b])\nb = TextContent(\"two\")\n",
+        "root = Stack([a])\na = TextContent(\"before any marker\")\n$s = 3\n]]>openui:content\nroot = Stack([b])\n"
+        "b = TextContent(\"after \" + $s)\n",
+        "text before ]]>openui:content\nroot = TextContent(\"x\")\n]]>openui:content?\nroot = TextContent(\"y\")\n",
+        "root = TextContent(\"a\")\n]]",
+        "root = TextContent(\"a\")]]>openui:conte",
+        "root = TextContent(\"a ]] b\")\nc = 1\n]]>openui:end\nd = 2\n",
+        // Code fences
+        "Here you go:\n```openui\nroot = Stack([t])\nt = TextContent(\"in fence\")\n```\nmore text\n",
+        "root = Stack([a])\na = TextContent(\"pre\")\n```\nroot = Stack([b])\nb = TextContent(\"fenced\")\n```\n",
+        "intro\n```openui-js\nconsole.log(1)\n```\n```\nroot = TextContent(\"ok\")\n``` trailing",
+        "root = TextContent(\"``` in a string\")\nx = 1\n",
+        // Comments
+        "// header\nroot = Stack([a, b]) # trailing\n# full line\na = TextContent(\"has // not a comment\")\n"
+        "b = TextContent('has # inside') // c\n$x = 5 // cmt\nc = $x / 2 / 1\n",
+        "// header\r\nroot = Stack([a, b]) # trailing\r\n# full line\r\na = TextContent(\"x // y\")\r\n"
+        "b = TextContent('z')\r\n",
+        "\n\n   \n// only a comment\n\n   root = TextContent(\"hi\")   \n\n",
+        "root = TextContent(\"abc // def",
+        "a = \"line1\nline2 // still a string\"\nroot = TextContent(a)\n# done\n",
+        "a = \"esc \\\" // quote\" // real comment\nroot = TextContent(a)\n",
+        // Statements redefined later, and state defaults cut off mid-stream
+        "root = Stack([a])\na = TextContent(\"first\")\n$s = 1\na = TextContent(\"second\" + $s)\n$s = 2\n"
+        "root = Stack([a, c])\nc = Card([TextContent(\"c\")])\n",
+        "$name = \"Jonathan Doe\"\n$count = 12345\n$flag = true\nroot = Stack([TextContent($name), "
+        "TextContent(\"\" + $count), TextContent($flag ? \"on\" : \"off\")])\n",
+        "x = $flag\n  ? \"yes\"\n  : \"no\"\nroot = TextContent(x)\n$flag = true\n",
+        "a = [1, 2)\nroot = TextContent(\"\" + a)\nb = TextContent(\"tail\")\n",
+        "a = \"unclosed\nroot = TextContent(a)\nb = 2\n",
+    };
+    for (const auto& d : openui3ds::getShowcaseDemos()) {
+        corpus.push_back(d.source);
+        if (!d.patchSource.empty()) corpus.push_back(d.source + d.patchSource);
+    }
+    for (const fs::path& dir : {fixturesRoot, fs::path("examples"), fs::path("tests/render")}) {
+        if (!fs::exists(dir)) continue;
+        std::vector<fs::path> files;
+        for (const auto& e : fs::recursive_directory_iterator(dir))
+            if (e.path().extension() == ".oui") files.push_back(e.path());
+        std::sort(files.begin(), files.end());
+        for (const auto& f : files) corpus.push_back(readFile(f));
+    }
+    // Wrapped in markers and fences too, since those take the slow path
+    size_t base = corpus.size();
+    for (size_t i = 0; i < base; i += 3) {
+        corpus.push_back("Sure.\n```openui\n" + corpus[i] + "\n```\nDone.");
+        corpus.push_back(corpus[i] + "\n]]>openui:content\n" + corpus[(i + 1) % base]);
+    }
+
+    LibrarySpec lib = createStandard3DSLibrary();
+    std::mt19937 rng(20261220);
+    const size_t chunkSizes[] = {1, 3, 16, 64};
+    int runs = 0, failures = 0;
+    auto run = [&](const std::string& src) {
+        for (size_t maxChunk : chunkSizes) {
+            if (maxChunk == 1 && src.size() > 1200) continue;  // quadratic: every step dumps everything
+            ++runs;
+            std::string why = incremental::streamAndCompare(src, lib, rng, maxChunk);
+            if (!why.empty() && failures++ < 5) std::cout << "  FAIL incremental streaming: " << why;
+        }
+    };
+    for (const auto& src : corpus) run(src);
+
+    // Mangled programs, as in the fuzz run
+    static const char* tokens[] = {"(", ")", "[", "]", "{", "}", "\"", "'", "\\", "\n", "\r\n", "=", "?", ":",
+                                   "$x = ", "```", "// ", "#", "]]>openui:content\n", "]]>openui:end\n", "]]",
+                                   "root = ", "a = TextContent(\"r\")\n", "$x = 9\n"};
+    const char* env = std::getenv("OPENUI_FUZZ_ITERS");
+    int mangled = env ? std::max(1, std::atoi(env) / 20) : 150;
+    auto pick = [&](size_t n) { return n ? static_cast<size_t>(rng() % n) : 0; };
+    for (int i = 0; i < mangled; ++i) {
+        std::string src = corpus[pick(corpus.size())];
+        for (int m = 0, edits = 1 + static_cast<int>(pick(5)); m < edits; ++m) {
+            size_t at = pick(src.size() + 1);
+            switch (pick(3)) {
+                case 0: src.erase(at, pick(30)); break;
+                case 1: src.insert(at, tokens[pick(std::size(tokens))]); break;
+                case 2: src.insert(at, corpus[pick(corpus.size())].substr(0, pick(200))); break;
+            }
+        }
+        run(src);
+    }
+    std::cout << "[Incremental] " << corpus.size() << " programs and " << mangled << " mangled ones, "
+              << runs << " random chunkings, against the full recompute: "
+              << (failures ? std::to_string(failures) + " differ" : "all identical") << "\n";
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
     runUnitTests();
     runNormalizeTests();
@@ -1067,6 +1335,8 @@ int main(int argc, char** argv) {
     // generated programs (tools/differential/oracle.mjs writes the file).
     if (argc >= 4 && std::string(argv[2]) == "--differential")
         return runDifferential(argv[3], lib, argc >= 5 ? argv[4] : "");
+
+    if (testIncrementalStreaming(fixturesRoot)) return 1;
 
     int passed = 0;
     int failed = 0;

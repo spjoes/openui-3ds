@@ -594,8 +594,10 @@ StreamingParser::StreamingParser(const LibrarySpec& lib) : lib_(lib) {}
 void StreamingParser::reset() {
     rawBuffer_.clear();
     completedPrefix_.clear();
+    completedScan_ = CloseScan();
     completedOrder_.clear();
     completedStmts_.clear();
+    prep_.reset();
     finished_ = false;
 }
 
@@ -612,7 +614,8 @@ Program StreamingParser::push(const std::string& chunk) {
         reset();
     }
     rawBuffer_ += chunk;
-    std::string prepared = prepareSourceText(rawBuffer_, true);
+    const std::string& prepared =
+        reuseWork_ ? prep_.update(rawBuffer_, true) : (fullPrepared_ = prepareSourceText(rawBuffer_, true));
     bool hadText = !prepared.empty();
 
     // Spec section 4, rule 4: if prepared no longer starts with completedPrefix_, drop the cache
@@ -620,6 +623,7 @@ Program StreamingParser::push(const std::string& chunk) {
         (prepared.size() < completedPrefix_.size() ||
          prepared.compare(0, completedPrefix_.size(), completedPrefix_) != 0)) {
         completedPrefix_.clear();
+        completedScan_ = CloseScan();
         completedOrder_.clear();
         completedStmts_.clear();
     }
@@ -638,6 +642,7 @@ Program StreamingParser::push(const std::string& chunk) {
             completedStmts_[rs.id] = buildStatement(rs, false);
         }
         completedPrefix_ += newlyCompleted;
+        completedScan_.feed(newlyCompleted);
         suffix = prepared.substr(completedPrefix_.size());
     }
 
@@ -680,7 +685,25 @@ Program StreamingParser::push(const std::string& chunk) {
 Program StreamingParser::finish() {
     finished_ = true;
     // Spec 4: "At stream end, the result MUST equal a batch parse of the full text"
-    return parseProgram(rawBuffer_, lib_, false);
+    if (!reuseWork_) return parseProgram(rawBuffer_, lib_, false);
+    const std::string& prepared = prep_.update(rawBuffer_, false);
+    // A batch parse splits the text at the same statement boundaries, so when the final text
+    // still starts with the cached statements only the rest needs parsing. autoClose looks at
+    // the whole text, so that holds only when the cached part leaves no string or bracket open.
+    if (completedPrefix_.empty() || !completedScan_.balanced() ||
+        prepared.size() < completedPrefix_.size() ||
+        prepared.compare(0, completedPrefix_.size(), completedPrefix_) != 0) {
+        return parseProgram(rawBuffer_, lib_, false);
+    }
+    AutoCloseResult closed = autoClose(prepared.substr(completedPrefix_.size()));
+    auto tokens = tokenize(closed.text);
+    std::vector<std::string> order = completedOrder_;
+    std::unordered_map<std::string, Statement> stmts = completedStmts_;
+    for (const auto& rs : splitStatements(tokens)) {
+        if (stmts.find(rs.id) == stmts.end()) order.push_back(rs.id);
+        stmts[rs.id] = buildStatement(rs, false);
+    }
+    return assembleProgram(order, stmts, lib_, closed.wasIncomplete, false, !prepared.empty());
 }
 
 // Edit merge (spec/language.md section 7)
