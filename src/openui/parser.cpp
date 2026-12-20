@@ -462,6 +462,14 @@ Program assembleProgram(const std::vector<std::string>& order,
     return prog;
 }
 
+// Whether the first token past any line breaks is "?"
+bool startsWithQuestion(const std::vector<Token>& tokens) {
+    for (const auto& t : tokens) {
+        if (t.type != TokenType::Newline) return t.type == TokenType::Question;
+    }
+    return false;
+}
+
 // Find byte offset of the last completed statement boundary in prepared source text.
 // Respects strings, brackets, and multiline ternary lookahead (spec 1.4 & 4.1).
 size_t findLastCompletedBoundary(const std::string& prepared) {
@@ -595,6 +603,7 @@ void StreamingParser::reset() {
     rawBuffer_.clear();
     completedPrefix_.clear();
     completedScan_ = CloseScan();
+    completedSplitDiffers_ = false;
     completedOrder_.clear();
     completedStmts_.clear();
     prep_.reset();
@@ -624,6 +633,7 @@ Program StreamingParser::push(const std::string& chunk) {
          prepared.compare(0, completedPrefix_.size(), completedPrefix_) != 0)) {
         completedPrefix_.clear();
         completedScan_ = CloseScan();
+        completedSplitDiffers_ = false;
         completedOrder_.clear();
         completedStmts_.clear();
     }
@@ -634,6 +644,7 @@ Program StreamingParser::push(const std::string& chunk) {
     if (newBoundary > 0) {
         std::string newlyCompleted = suffix.substr(0, newBoundary);
         auto compTokens = tokenize(newlyCompleted);
+        if (!completedPrefix_.empty() && startsWithQuestion(compTokens)) completedSplitDiffers_ = true;
         auto compRaws = splitStatements(compTokens);
         for (const auto& rs : compRaws) {
             if (completedStmts_.find(rs.id) == completedStmts_.end()) {
@@ -687,16 +698,21 @@ Program StreamingParser::finish() {
     // Spec 4: "At stream end, the result MUST equal a batch parse of the full text"
     if (!reuseWork_) return parseProgram(rawBuffer_, lib_, false);
     const std::string& prepared = prep_.update(rawBuffer_, false);
-    // A batch parse splits the text at the same statement boundaries, so when the final text
-    // still starts with the cached statements only the rest needs parsing. autoClose looks at
-    // the whole text, so that holds only when the cached part leaves no string or bracket open.
-    if (completedPrefix_.empty() || !completedScan_.balanced() ||
+    // When the final text still starts with the cached statements, a batch parse splits it at
+    // the same place, and only the rest needs parsing. Three things can break that:
+    // - the text no longer starts with them (a content marker or a fence rewrote it)
+    // - the cached part leaves a string or bracket open, which autoClose closes at the very end
+    // - a "?" line follows a cached statement, which a batch parse reads as part of it. That
+    //   happens when the token that ended it was a "/" that a second "/" later turned into a
+    //   comment.
+    if (completedPrefix_.empty() || !completedScan_.balanced() || completedSplitDiffers_ ||
         prepared.size() < completedPrefix_.size() ||
         prepared.compare(0, completedPrefix_.size(), completedPrefix_) != 0) {
         return parseProgram(rawBuffer_, lib_, false);
     }
     AutoCloseResult closed = autoClose(prepared.substr(completedPrefix_.size()));
     auto tokens = tokenize(closed.text);
+    if (startsWithQuestion(tokens)) return parseProgram(rawBuffer_, lib_, false);
     std::vector<std::string> order = completedOrder_;
     std::unordered_map<std::string, Statement> stmts = completedStmts_;
     for (const auto& rs : splitStatements(tokens)) {

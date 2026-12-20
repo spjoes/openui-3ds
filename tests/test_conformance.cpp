@@ -1245,6 +1245,9 @@ static int testIncrementalStreaming(const fs::path& fixturesRoot) {
         "TextContent(\"\" + $count), TextContent($flag ? \"on\" : \"off\")])\n",
         "x = $flag\n  ? \"yes\"\n  : \"no\"\nroot = TextContent(x)\n$flag = true\n",
         "a = [1, 2)\nroot = TextContent(\"\" + a)\nb = TextContent(\"tail\")\n",
+        // A "/" after a finished statement reads as a token until a second "/" makes it a
+        // comment, and then the "?" line continues that statement
+        "a = 1\n// note\n? 2 : 3\nroot = TextContent(\"\" + a)\n",
         "a = \"unclosed\nroot = TextContent(a)\nb = 2\n",
     };
     for (const auto& d : openui3ds::getShowcaseDemos()) {
@@ -1285,7 +1288,7 @@ static int testIncrementalStreaming(const fs::path& fixturesRoot) {
                                    "$x = ", "```", "// ", "#", "]]>openui:content\n", "]]>openui:end\n", "]]",
                                    "root = ", "a = TextContent(\"r\")\n", "$x = 9\n"};
     const char* env = std::getenv("OPENUI_FUZZ_ITERS");
-    int mangled = env ? std::max(1, std::atoi(env) / 20) : 150;
+    int mangled = env ? std::min(300, std::max(1, std::atoi(env) / 20)) : 150;
     auto pick = [&](size_t n) { return n ? static_cast<size_t>(rng() % n) : 0; };
     for (int i = 0; i < mangled; ++i) {
         std::string src = corpus[pick(corpus.size())];

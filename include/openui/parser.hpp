@@ -43,6 +43,7 @@ private:
     std::string rawBuffer_;
     std::string completedPrefix_;
     CloseScan completedScan_;  // autoClose's state at the end of completedPrefix_
+    bool completedSplitDiffers_ = false;  // a batch parse would split completedPrefix_ elsewhere
     StreamingSourcePrep prep_;
     std::string fullPrepared_;  // when not reusing work
     bool reuseWork_ = true;
