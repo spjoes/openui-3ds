@@ -163,7 +163,7 @@ void drawSummary(Canvas& canvas, const Theme& th, const std::vector<Summary>& ro
     canvas.drawRect(0, 0, BOTTOM_SCREEN_W, 20, th.surface);
     canvas.drawText(10, 5, 0.42f, th.info, "BENCHMARK DONE");
     std::string what = device == "new3ds" ? "New 3DS" : device == "old3ds" ? "Old 3DS" : "Simulator";
-    canvas.drawText(10, 32, 0.40f, th.textPrimary, what + ", 3D slider " + (slider > 0.0f ? "on" : "off"));
+    canvas.drawText(10, 32, 0.40f, th.textPrimary, what + ", 3D slider " + (slider > 0.01f ? "on" : "off"));
     if (!rows.empty()) {
         canvas.drawText(10, 50, 0.38f, th.textSecondary,
                         "Peak heap: " + fmt("%.1f", static_cast<double>(rows.back().peakHeap) / 1048576.0) + " MB");
@@ -232,7 +232,7 @@ bool runBenchmark(Canvas& canvas, Session& session, Renderer& renderer, const st
 #ifdef __3DS__
     mkdir("sdmc:/3ds", 0777);
     mkdir("sdmc:/3ds/openui3ds", 0777);
-    std::string path = "sdmc:/3ds/openui3ds/bench-" + device + (slider > 0.0f ? "-3d" : "") + ".csv";
+    std::string path = "sdmc:/3ds/openui3ds/bench-" + device + (slider > 0.01f ? "-3d" : "") + ".csv";
 #else
     std::string path = "bench-sim.csv";
 #endif

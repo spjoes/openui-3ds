@@ -40,7 +40,7 @@ def table(path):
         # The simulator has no such counter, so it uses the whole renderFrame call.
         return float(r["c3d_cpu_ms"]) if model != "sim" else float(r["frame_us"]) / 1000.0
 
-    title = f"{MODELS.get(model, model)}, 3D slider {'on' if slider > 0 else 'off'}"
+    title = f"{MODELS.get(model, model)}, 3D slider {'on' if slider > 0.01 else 'off'}"
     out = [f"**{title}**", "",
            "| Demo | Chunks | Parse and evaluate, ms (median / p95) | Layout and draw, ms (median / p95) "
            "| GPU, ms (median) | Min FPS | Peak heap, MB |",
