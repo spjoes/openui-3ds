@@ -197,6 +197,24 @@ int main(int argc, char** argv) {
         return {true, Value::makeObject({{"resolved", Value::makeNumber(ticketCounter)}}), ""};
     });
 
+    // Two tools that answer after about a second, like a network call. The handler returns at
+    // once and the main loop delivers each result when it's due, so the frame loop never waits.
+    // Try them with --file examples/async/slow-tools.oui.
+    struct DelayedResult { ToolCallId id; uint64_t dueMs; ToolCallResult result; };
+    std::vector<DelayedResult> delayedResults;
+    session.registerAsyncTool("slowForecast", [&](ToolCallId id, const Value& args) {
+        std::string city = args.getField("city") ? args.getField("city")->toDisplayString() : "";
+        double high = city == "kyoto" ? 24 : city == "oslo" ? 9 : 19;
+        std::string sky = city == "kyoto" ? "light rain" : city == "oslo" ? "snow showers" : "clear skies";
+        delayedResults.push_back({id, canvas.nowMs() + 1000, {true, Value::makeObject({
+            {"summary", Value::makeString("Tomorrow in " + city + ": " + sky)},
+            {"high", Value::makeNumber(high)}
+        }), ""}});
+    });
+    session.registerAsyncTool("slowSave", [&](ToolCallId id, const Value&) {
+        delayedResults.push_back({id, canvas.nowMs() + 1000, {true, Value::makeObject(), ""}});
+    });
+
     auto demos = getShowcaseDemos();
     appendExampleFiles(demos, kExamplesDir);
     size_t startDemo = 0;
@@ -732,6 +750,14 @@ int main(int argc, char** argv) {
             } else {
                 lastToast = "Ready";
             }
+        }
+        // Deliver the slow tools' results that are due. A result can start another call, which
+        // appends to the list, so each one leaves the list before it's delivered.
+        for (size_t i = 0; i < delayedResults.size();) {
+            if (nowMs < delayedResults[i].dueMs) { ++i; continue; }
+            DelayedResult due = std::move(delayedResults[i]);
+            delayedResults.erase(delayedResults.begin() + static_cast<std::ptrdiff_t>(i));
+            session.completeToolCall(due.id, std::move(due.result));
         }
         session.tick(nowMs);
 

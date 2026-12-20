@@ -1,0 +1,11 @@
+$city = "kyoto"
+$saved = "Not saved yet"
+forecast = Query("slowForecast", {city: $city}, {summary: "Waiting for the forecast...", high: 0})
+saveTrip = Mutation("slowSave", {city: $city})
+root = Stack([hdr, pick, stats, note, actions, savedNote])
+hdr = Header("Slow Tools", "Each call answers after about 1 second")
+pick = Card([Select("city", [SelectItem("kyoto", "Kyoto"), SelectItem("oslo", "Oslo"), SelectItem("lima", "Lima")], "City", null, $city)], "Destination")
+stats = Stack([Metric("High", forecast.high), Metric("Save", saveTrip.status)], "row")
+note = Callout("info", "Forecast", forecast.summary)
+actions = Buttons([Button("Save Trip", Action([@Run(saveTrip), @Set($saved, "Saved " + $city), @Run(forecast)]), "primary")])
+savedNote = Text($saved)

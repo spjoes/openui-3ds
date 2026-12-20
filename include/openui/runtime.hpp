@@ -5,7 +5,9 @@
 #include "openui/schema.hpp"
 #include "openui/value.hpp"
 
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -37,6 +39,12 @@ struct ToolCallResult {
 };
 
 using ToolHandler = std::function<ToolCallResult(const Value& args)>;
+
+// An async tool starts its work and returns. The host delivers the result later, from its main
+// loop, with Session::completeToolCall(id, result). It may also call that from inside the
+// handler, which then behaves like a synchronous tool. Ids are never reused.
+using ToolCallId = uint64_t;
+using AsyncToolHandler = std::function<void(ToolCallId id, const Value& args)>;
 using HostEventCallback = std::function<void(const HostEvent& ev)>;
 
 struct FormFieldEntry {
@@ -83,6 +91,16 @@ public:
 
     // Tools and host events
     void registerTool(const std::string& name, ToolHandler handler);
+    void registerAsyncTool(const std::string& name, AsyncToolHandler handler);
+    // Delivers an async tool's result (spec 6.1 to 6.3). Returns false and changes nothing when
+    // the call is unknown or stale: its query's arguments changed or it was fetched again since,
+    // or reset(), setProgram() or a new stream replaced the program it was made for.
+    bool completeToolCall(ToolCallId id, ToolCallResult result);
+    size_t pendingToolCalls() const { return pendingCalls_.size(); }
+    // Spec 6.1 __openui_loading / __openui_refetching, for the host: a fetch is in flight and
+    // the query has no result yet (its defaults show), or it has one (that result stays visible)
+    bool isQueryLoading(const std::string& queryId) const;
+    bool isQueryRefetching(const std::string& queryId) const;
     void setEventCallback(HostEventCallback cb) { eventCallback_ = std::move(cb); }
     // The most recent host events, oldest first (at most MAX_EMITTED_EVENTS are kept)
     static constexpr size_t MAX_EMITTED_EVENTS = 64;
@@ -112,7 +130,30 @@ private:
     std::unordered_map<std::string, std::unordered_map<std::string, FormFieldEntry>> formFields_;
     std::unordered_map<std::string, std::string> lastFieldErrors_;
 
-    std::unordered_map<std::string, ToolHandler> tools_;
+    struct ToolEntry {
+        ToolHandler sync;
+        AsyncToolHandler async;
+    };
+    // A tool call that hasn't delivered its result yet
+    struct PendingCall {
+        bool isMutation = false;
+        std::string statementId;
+        std::string toolName;
+        bool inHandler = false;  // completeToolCall from inside the handler stores the result here
+        bool completed = false;
+        ToolCallResult result;
+        // A mutation run by an action: the steps after it, which run once it succeeds (spec 6.3)
+        bool resumesAction = false;
+        std::vector<ActionCall> remainingSteps;
+        std::string formName;
+    };
+    enum class RunOutcome { Failed, Succeeded, Pending };
+
+    std::unordered_map<std::string, ToolEntry> tools_;
+    std::map<ToolCallId, PendingCall> pendingCalls_;
+    ToolCallId nextCallId_ = 1;
+    std::unordered_map<std::string, ToolCallId> queryInFlight_;     // query id -> latest call
+    std::unordered_map<std::string, ToolCallId> mutationInFlight_;  // mutation id -> its call
     std::unordered_map<std::string, Value> queryResults_;
     std::unordered_map<std::string, std::string> lastQueryArgsJson_;
     std::unordered_map<std::string, uint64_t> lastQueryRunMs_;
@@ -129,7 +170,14 @@ private:
     void applyStateDefaults(const std::unordered_map<std::string, Value>& defaults);
     void runQueries(bool forceAll);
     bool runSingleQuery(const QueryDef& q, bool force);
-    bool runSingleMutation(const MutationDef& m);
+    RunOutcome runSingleMutation(const MutationDef& m, ToolCallId* pendingId);
+    bool runActionSteps(const std::vector<ActionCall>& steps, size_t from, const std::string& formName);
+    // Calls a tool. Returns true with `out` set when the result is already known, false while
+    // the call is in flight (it stays in pendingCalls_ under `id`).
+    bool invokeTool(const ToolEntry& tool, ToolCallId id, const Value& args, ToolCallResult& out);
+    bool applyQueryResult(const std::string& queryId, const std::string& toolName, ToolCallResult res);
+    bool applyMutationResult(const std::string& mutationId, ToolCallResult res);
+    void dropPendingCalls();  // forget calls made for the program being replaced
     Value buildFormStateSnapshot(const std::string& formName) const;
     void emitEvent(const HostEvent& ev); // records it (capped) and calls the host callback
 };
