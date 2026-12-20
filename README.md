@@ -351,9 +351,9 @@ Downloads are capped at 6 MB and 6 megapixels, decoded one per frame, and scaled
 
 Some routers block traffic from your phone to the 3DS on port `1455`. If yours does, tap **Paste Auth Code (`swkbd`)** on the bottom screen and paste the `code` parameter, or the whole redirect URL.
 
-### Queries while streaming
+### Queries and mutations while streaming
 
-As section 4.6 of the spec requires, `Query` statements show their default values while the stream is coming in, and run once it completes.
+As section 4.6 of the spec requires, `Query` statements show their default values while the stream is coming in, and run once it completes. A button whose action contains `@Run` does nothing until the stream ends, so no query or mutation runs early.
 
 ## Third-party code
 

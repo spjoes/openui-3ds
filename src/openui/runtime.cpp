@@ -462,6 +462,14 @@ bool Session::dispatchAction(const ActionList& actions, const std::string& formN
         }
     }
 
+    // Spec 4: queries and mutations MUST NOT run while streaming. An action with @Run does
+    // nothing until the stream ends, so a later step such as @Reset can't act as if it ran.
+    if (streaming_) {
+        for (const auto& a : actions.actions) {
+            if (a.name == "Run") return false;
+        }
+    }
+
     for (const auto& a : actions.actions) {
         if (a.name == "Set") {
             if (a.args.size() >= 2 && a.args[0].isString()) {

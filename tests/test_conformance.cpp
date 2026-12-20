@@ -161,6 +161,49 @@ static void runUnitTests() {
     qc = qSess.rootTree().getProp("children");
     assert((*qc->arrVal)[1].getPropString("text") == "success");
 
+    // Spec 4: queries and mutations MUST NOT run while streaming. A tap on a streamed button
+    // with @Run does nothing, and later steps in the same action don't run either.
+    int created = 0, fetched = 0;
+    Session sSess(lib);
+    sSess.registerTool("createTicket", [&](const Value&) {
+        ++created;
+        return ToolCallResult{true, Value::makeObject(), ""};
+    });
+    sSess.registerTool("listTickets", [&](const Value&) {
+        ++fetched;
+        return ToolCallResult{true, Value::makeObject({{"rows", Value::makeArray({})}}), ""};
+    });
+    sSess.pushChunk("$title = \"Bug\"\nroot = Stack([create])\n"
+                    "newTicket = Mutation(\"createTicket\", {title: $title})\n"
+                    "tickets = Query(\"listTickets\", {}, {rows: []})\n"
+                    "create = Button(\"Create\", Action([@Run(newTicket), @Reset($title)]))\n");
+    assert(sSess.isStreaming() && fetched == 0);
+    sSess.setState("$title", Value::makeString("Typed"));
+    ActionList runCreate, runFetch;
+    runCreate.actions.push_back({"Run", {Value::makeString("newTicket")}});
+    runCreate.actions.push_back({"Reset", {Value::makeString("$title")}});
+    runFetch.actions.push_back({"Run", {Value::makeString("tickets")}});
+    assert(!sSess.dispatchAction(runCreate) && !sSess.dispatchAction(runFetch));
+    assert(created == 0 && fetched == 0);
+    assert(sSess.getState("$title").strVal == "Typed");
+    sSess.finishStream();
+    assert(fetched == 1);
+    assert(sSess.dispatchAction(runCreate) && created == 1);
+    assert(sSess.getState("$title").strVal == "Bug");
+
+    // Number to string follows ECMA-262 Number::toString (spec 3.1)
+    const std::pair<double, const char*> numCases[] = {
+        {0.000001, "0.000001"}, {1e-7, "1e-7"}, {10000000000000000.0, "10000000000000000"},
+        {1e21, "1e+21"}, {1.2345678901234567, "1.2345678901234567"}, {0.1 + 0.2, "0.30000000000000004"},
+        {-1.5, "-1.5"}, {-0.0, "0"}, {123e-20, "1.23e-18"}, {5e-324, "5e-324"},
+        {1.7976931348623157e308, "1.7976931348623157e+308"}, {9007199254740994.0, "9007199254740994"},
+        {100.0, "100"}, {4.35, "4.35"},
+    };
+    for (const auto& nc : numCases) assert(jsNumberToString(nc.first) == nc.second);
+    Session nSess(lib);
+    nSess.setProgram("root = Stack([Text(\"\" + 0.000001)])\n");
+    assert((*nSess.rootTree().getProp("children")->arrVal)[0].getPropString("text") == "0.000001");
+
     // Timed Query refresh (spec 6.1, 4th argument refreshSeconds)
     int pollCount = 0;
     Session tSess(lib);

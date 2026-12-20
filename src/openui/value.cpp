@@ -103,18 +103,47 @@ double jsStringToNumber(const std::string& s, bool* outIsNaN) {
     return (d == 0.0) ? 0.0 : d;
 }
 
+// ECMA-262 Number::toString(10): the shortest digits that read back as the same double,
+// written out in full when the decimal point is within 21 places, else in exponent form.
 std::string jsNumberToString(double n) {
     if (std::isnan(n) || std::isinf(n)) return "0";
-    if (n == 0.0) return "0";
-    // If exact integer within safe range
+    if (n == 0.0) return "0";  // -0 too
     double intPart = 0.0;
-    if (std::modf(n, &intPart) == 0.0 && std::fabs(n) < 1e15) {
-        long long iv = static_cast<long long>(n);
-        return std::to_string(iv);
+    if (std::modf(n, &intPart) == 0.0 && std::fabs(n) < 9007199254740992.0) {
+        return std::to_string(static_cast<long long>(n));
     }
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%.15g", n);
-    return std::string(buf);
+
+    // Shortest round-tripping mantissa: "d.ddde±x" at 1 to 17 significant digits.
+    char buf[40];
+    for (int prec = 0; prec <= 16; ++prec) {
+        std::snprintf(buf, sizeof(buf), "%.*e", prec, n);
+        if (std::strtod(buf, nullptr) == n) break;
+    }
+    const char* p = buf;
+    std::string sign;
+    if (*p == '-') { sign = "-"; ++p; }
+    std::string digits;
+    for (; *p && *p != 'e'; ++p) {
+        if (*p != '.') digits += *p;
+    }
+    while (digits.size() > 1 && digits.back() == '0') digits.pop_back();
+    int k = static_cast<int>(digits.size());
+    int pointPos = std::atoi(p + 1) + 1;  // the spec's n: digits[0..n) come before the point
+
+    std::string out;
+    if (k <= pointPos && pointPos <= 21) {
+        out = digits + std::string(pointPos - k, '0');
+    } else if (0 < pointPos && pointPos <= 21) {
+        out = digits.substr(0, pointPos) + "." + digits.substr(pointPos);
+    } else if (-6 < pointPos && pointPos <= 0) {
+        out = "0." + std::string(-pointPos, '0') + digits;
+    } else {
+        int e = pointPos - 1;
+        out = digits.substr(0, 1);
+        if (k > 1) out += "." + digits.substr(1);
+        out += (e >= 0 ? "e+" : "e-") + std::to_string(e >= 0 ? e : -e);
+    }
+    return sign + out;
 }
 
 double Value::toNumber() const {
