@@ -1,6 +1,6 @@
 # OpenUI 3DS
 
-A native [OpenUI Lang 1.0](https://github.com/thesysdev/openui) renderer for the Nintendo 3DS. Ask a model a question and the answer streams in as a real interface across both screens, with the top screen in stereoscopic 3D. The parser, the renderer and the HTTPS call to the model all run on the 3DS, in C++17 with Citro2D. There's no browser, WebView or JavaScript engine.
+A native [OpenUI Lang 1.0](https://github.com/thesysdev/openui) renderer for the Nintendo 3DS. Ask a model a question and the answer streams in as a real interface across both screens, with the top screen in stereoscopic 3D. The parser, the renderer, and the HTTPS call to the model all run on the 3DS, in C++17 with Citro2D. There's no browser, WebView, or JavaScript engine.
 
 Built for the [Burn the Chat](https://www.burnthechat.com/) Renderer track.
 
@@ -12,7 +12,7 @@ Built for the [Burn the Chat](https://www.burnthechat.com/) Renderer track.
 
 ## For judges
 
-This section maps the repo to the Renderer criteria and shows how to check each claim. The quickest check is the [browser demo](https://spjoes.github.io/openui-3ds/). It runs the same `.3dsx` as the release, built by CI from this commit, with nothing to install. Its source is in [`web/`](web).
+The quickest check is the [browser demo](https://spjoes.github.io/openui-3ds/). It runs the same `.3dsx` as the release, built by CI from this commit, with nothing to install. Its source is in [`web/`](web).
 
 Each claim below has a command that checks it. Clone the official fixtures first:
 
@@ -26,10 +26,11 @@ F=/tmp/openui-spec/spec/fixtures/1.0
 | All 59 conformance cases pass at level 1, and all 12 interaction cases pass at level 2. | `make -f Makefile.host all test FIXTURES=$F` |
 | The 12 interaction cases also pass when the test taps the widgets the renderer drew. | `make -f Makefile.host stream-render FIXTURES=$F` |
 | Streaming doesn't change the result. After 25,137 streamed frames, the last frame of each program matches its one-shot render, draw call for draw call. | `make -f Makefile.host stream-render FIXTURES=$F` |
-| 19 form controls used mid-stream keep their values to the end. 8 tabs, sections and carousel slides picked mid-stream stay picked. | `make -f Makefile.host stream-render FIXTURES=$F` |
+| 19 form controls used mid-stream keep their values to the end. 8 tabs, sections, and carousel slides picked mid-stream stay picked. | `make -f Makefile.host stream-render FIXTURES=$F` |
 | Every complete program gives the same result as the official `lang-core`, in any chunking. The 2,108 cut-off or mutated programs that differ are listed by cause. | `make -f Makefile.host differential FIXTURES=$F` (needs Node) |
 | All 94 components render, including the chat library. | `make -f Makefile.host render-check` |
 | Programs nested up to 50,000 levels deep don't crash. `lang-core` overflows its stack on several of them. | `make -f Makefile.host test deep-check FIXTURES=$F` |
+| On an Old 3DS, the median streamed frame takes 16.7 ms, one screen refresh at 60 FPS. 95% take at most 33.4 ms, two refreshes. The CSV comes from a real 3DS, and [Speed on a real 3DS](#speed-on-a-real-3ds) says how to make your own. | `python3 tools/bench_table.py docs/bench/bench-old3ds.csv` |
 
 On Linux you can also run the simulator without building it. Download `openui3ds-sim-linux-x86_64.tar.gz` from the [latest release](https://github.com/spjoes/openui-3ds/releases/latest), unpack it, and run `./openui3ds_sim` in the `openui3ds-sim` folder. It needs SDL2 and libcurl: `sudo apt install libsdl2-2.0-0 curl`.
 
@@ -38,12 +39,12 @@ On Linux you can also run the simulator without building it. Download `openui3ds
 - All 59 official OpenUI 1.0 conformance cases pass at level 1, and all 12 interaction cases pass at level 2. `tests/test_conformance.cpp` runs them against the upstream `spec/fixtures/1.0` on every push.
 - The 12 interaction cases also pass through the real renderer. `tests/test_render_stream.cpp` draws each frame and taps the widget the case names, at the center of where it was drawn on the touchscreen. It scrolls the widget into view first if needed. Typing goes through the same keyboard call that opens `swkbd` on the 3DS.
 - The runner applies every rule in the fixtures README:
-  - `root`, `errors` as a multiset, `errorObjects`, `unresolved`, `orphans`, `incomplete` and the exact `state`
+  - `root`, `errors` as a multiset, `errorObjects`, `unresolved`, `orphans`, `incomplete`, and the exact `state`
   - editing `statements`
   - a serialize-and-reparse check for the `*-roundtrip-*` cases
-  - for level 2: host events, final state and tool calls
+  - for level 2: host events, final state, and tool calls
 - All 94 components render natively. That includes every component in the official `openuiLibrary` and in the chat library, `openuiChatLibrary`. They're registered with the official signatures, so the standard system prompts work unchanged.
-- It supports the whole language:
+- `libopenui` supports the whole language:
   - all 14 `@` built-ins
   - `$state` and two-way `$binding`s
   - forms with all 9 validation rules
@@ -53,16 +54,37 @@ On Linux you can also run the simulator without building it. Download `openui3ds
 ### Streaming
 
 - The streaming parser closes unfinished brackets and strings as tokens arrive, so the renderer draws the UI on every frame mid-stream. The parser re-parses only the statement that changed.
-- A render test checks that streaming doesn't change the final screen. It streams every demo, every example and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 25,137 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
-- The same test uses form controls while the stream is still arriving. It types into each `Input` and taps each `Switch`, `Select`, `Slider` and radio button in the first frame it can be tapped. All 19 controls are used with more of the program still to come, and each keeps its value to the end of the stream.
-- The test also picks a tab, a section and a carousel slide in the first frame each one appears. These selections are the renderer's own state, not `$state`. All 8 picks still hold when the stream ends.
+- A render test checks that streaming doesn't change the final screen. It streams every demo, every example, and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 25,137 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
+- The same test uses form controls while the stream is still arriving. It types into each `Input` and taps each `Switch`, `Select`, `Slider`, and radio button in the first frame it can be tapped. All 19 controls are used with more of the program still to come, and each keeps its value to the end of the stream.
+- The test also picks a tab, a section, and a carousel slide in the first frame each one appears. These selections are the renderer's own state, not `$state`. All 8 picks still hold when the stream ends.
 - A widget can be tapped once its statement is complete. Until then a `$binding` might be only part of its name, such as `$na` for `$name`, so typed text would go to the wrong variable.
-- Section 4 of the spec says streaming must give the same result as parsing. The conformance runner tests that on every case:
-  - the streaming cases are also checked as a single batch parse
-  - every other case is streamed one character at a time, with each partial frame evaluated, and must end with the same result
-- `SseDecoder` turns the HTTP response into OpenUI Lang. It reads Chat Completions SSE, Responses API events, a non-streaming JSON completion, and a raw OpenUI Lang body. A unit test feeds it 8 bodies whole, 1 byte at a time and in random chunks. Each must decode to the same text every time.
-- The 3DS streams over its own Wi-Fi, with HTTPS straight to the model's API: OpenAI, ChatGPT sign-in, OpenRouter, Groq, Gemini or Ollama. There's no relay server. Patches update a UI that's already on screen.
+- Section 4 of the spec says streaming must give the same result as parsing. The conformance runner tests that rule on every case:
+  - It parses each streaming case again as a single batch.
+  - It streams every other case one character at a time and evaluates each partial frame. The last frame must give the same result.
+- `SseDecoder` turns the HTTP response into OpenUI Lang. It reads Chat Completions SSE, Responses API events, a non-streaming JSON completion, and a raw OpenUI Lang body. A unit test feeds it 8 bodies whole, 1 byte at a time, and in random chunks. Each must decode to the same text every time.
+- The 3DS streams over its own Wi-Fi, with HTTPS straight to the model's API: OpenAI, ChatGPT sign-in, OpenRouter, Groq, Gemini, or Ollama. There's no relay server. Patches update a UI that's already on screen.
 - Images download without blocking, through curl's multi interface, and decode one per frame, so the page keeps streaming while they load.
+
+### Speed on a real 3DS
+
+These numbers come from an Old 3DS with the 3D slider off. The app runs the CPU at 268 MHz on every model. The benchmark streams the 7 built-in demos 16 bytes per frame, the chunk size the app uses, with no network. Each frame parses the new chunk, evaluates the program received so far, and lays out and draws both screens.
+
+| Demo | Chunks | Parse and evaluate, ms (median / p95) | Layout and draw, ms (median / p95) | GPU, ms (median) | Min FPS | Peak heap, MB |
+|---|---:|---:|---:|---:|---:|---:|
+| 3D Analytics | 64 | 8.34 / 12.50 | 6.20 / 10.56 | 2.59 | 29 | 2.0 |
+| Live Queries | 62 | 4.70 / 7.44 | 5.16 / 7.06 | 2.60 | 27 | 2.0 |
+| 3DS Form + swkbd | 71 | 5.20 / 7.64 | 8.36 / 11.31 | 2.91 | 30 | 2.0 |
+| Components | 60 | 5.18 / 7.17 | 7.16 / 9.30 | 2.77 | 30 | 2.0 |
+| Standard Library | 128 | 7.86 / 11.49 | 10.52 / 16.10 | 2.96 | 20 | 2.1 |
+| 3DS Hardware | 69 | 5.59 / 9.19 | 6.88 / 9.09 | 2.80 | 30 | 2.0 |
+| Trip Planner | 78 | 4.14 / 6.85 | 8.37 / 12.16 | 3.05 | 30 | 2.1 |
+| **All demos** | 532 | 5.57 / 11.00 | 7.43 / 13.09 | 2.85 | 20 | 2.1 |
+
+- The median frame, parse to screen, takes 16.7 ms, one screen refresh at 60 FPS. The 95th percentile takes 33.4 ms, two refreshes at 30 FPS.
+- Evaluation runs over the whole program received so far, so its time grows with the program. The slowest frame, 49 ms, is the one where the 2 KB Standard Library stream ends. The final parse and evaluation take 19 ms of it.
+- Layout and draw is citro3d's CPU time for the frame, without the wait for the screen refresh. GPU is citro3d's time to draw the frame. Peak heap is the most memory in use from `malloc` at once, read with `mallinfo()`.
+
+To measure a 3DS yourself, hold **L** and press **Y** in the app. It shows a summary and writes `/3ds/openui3ds/bench-<model>.csv` to the SD card, with `-3d` added when the 3D slider is up. `python3 tools/bench_table.py <csv>` turns the file into this table. The run above is [`docs/bench/bench-old3ds.csv`](docs/bench/bench-old3ds.csv). The simulator runs the same benchmark with `--bench`, but its numbers don't predict 3DS speed.
 
 ### Code quality
 
@@ -70,21 +92,21 @@ On Linux you can also run the simulator without building it. Download `openui3ds
 - A differential test compares `libopenui` with the official parser, `@openuidev/lang-core` 1.3.1. Both parse 14,746 programs generated from the fixtures: every prefix of every program, random chunk splits, and mutations.
   - Every complete program gives the same result in both. That covers all 58 official programs, and all 290 random chunk splits of them.
   - 12,638 programs agree. The other 2,108 are 1,827 cut-off programs and 281 mutated ones. [`tools/differential/known-differences.txt`](tools/differential/known-differences.txt) names the cause of each group and the spec section it falls under.
-  - In 1,731 of the cut-off programs, `libopenui` follows the spec text where lang-core doesn't. Most are errors that lang-core reports before the stream ends. Sections 2.2, 8.2 and 8.3 say to wait for the end.
+  - In 1,731 of the cut-off programs, `libopenui` follows the spec text where `lang-core` doesn't. Most are errors that `lang-core` reports before the stream ends. Sections 2.2, 8.2, and 8.3 say to wait for the end.
   - The other 96 cut-off programs differ in how a cut token closes, such as an object cut after a key. In the mutated programs, error recovery differs on the stray tokens.
-  - The comparison also found bugs in `libopenui`, now fixed. A custom action with an invalid argument fell back to the Button's default action. Section 6.3 says it does nothing. `Count(x)` without `@` reported an unknown component, where section 1.5 reads it as the reference `Count`.
+  - The comparison also found bugs in `libopenui`, now fixed. A custom action with an invalid argument fell back to the Button's default action. Section 6.3 says such an action does nothing. `Count(x)` without `@` reported an unknown component, where section 1.5 reads it as the reference `Count`.
   - CI fails on any difference that isn't in the file.
 - CI runs these steps on every push:
   - builds the `.3dsx` with devkitARM
   - runs the unit and conformance suites, then runs them again under ASan and UBSan
-  - renders every demo, every example and all 94 components headless
+  - renders every demo, every example, and all 94 components headless
   - runs the render test and the differential test above
-  - fuzzes the pipeline with thousands of malformed programs. Each one goes through parsing, evaluation, edits and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
+  - fuzzes the pipeline with thousands of malformed programs. Each one goes through parsing, evaluation, edits, and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
   - feeds the pipeline 13 deeply nested programs, from 5,000 nested brackets to a 50,000-term sum.
 - Nesting is capped at 256 levels. Past that, the deeper part becomes null with a `parse-exception` error, and the rest of the statement and the page still render. A chain of references deeper than the limit stops there with a `runtime-error`. An operator chain such as `1 + 1 + 1` counts as one level, since the evaluator walks it in a loop, up to 2,048 terms.
 - `make deep-check` renders the deepest programs the limits allow with the stack capped at 1 MB. The 3DS build sets a 2 MB stack. The official `lang-core` crashes with a stack overflow on several of these inputs.
 - The build has no compiler warnings.
-- Per-frame caches keep layout and text measurement cheap on the 3DS's 268 MHz CPU.
+- Layout and text measurement are cached for each frame. [Speed on a real 3DS](#speed-on-a-real-3ds) has the frame times on an Old 3DS.
 
 Run these commands to make the same checks yourself:
 
@@ -104,9 +126,9 @@ The tests fail if `FIXTURES` doesn't point at the upstream fixtures, so a missin
 
 | Part | What it does |
 | --- | --- |
-| `libopenui`<br>`include/openui/`, `src/openui/` | The platform-independent language core: lexer, streaming parser (`autoClose`, statement caching, `mergeStatements`) and evaluator (all 14 `@` built-ins, ECMA-262 coercion, `$state`, forms and validation, `Query` and `Mutation`, error recovery). |
-| `libopenui3ds`<br>`include/openui3ds/`, `src/openui3ds/` | Layout and rendering for the 94 components. It targets Citro2D and Citro3D on the 3DS (`#ifdef __3DS__`) and an SDL2 dual-screen simulator on macOS and Linux. |
-| `app/` | The homebrew app: 7 built-in offline demos, a first-run setup wizard, voice prompts, streaming playback and direct HTTPS streaming from the model. |
+| `libopenui`<br>`include/openui/`, `src/openui/` | The platform-independent language core: the lexer, the streaming parser, and the evaluator. The parser closes unfinished input with `autoClose`, caches statements, and merges patches with `mergeStatements`. The evaluator covers all 14 `@` built-ins, ECMA-262 type coercion, `$state`, forms and validation, `Query` and `Mutation`, and error recovery. |
+| `libopenui3ds`<br>`include/openui3ds/`, `src/openui3ds/` | Layout and rendering for the 94 components. It targets Citro2D and Citro3D on the 3DS, behind `#ifdef __3DS__`, and an SDL2 dual-screen simulator on macOS and Linux. |
+| `app/` | The homebrew app: 7 built-in offline demos, a first-run setup wizard, voice prompts, and HTTPS streaming straight from the model. `bench.cpp` is the benchmark. |
 | `web/` | The browser demo, published to GitHub Pages by CI. |
 
 Inside `src/openui3ds/`, the renderer is split by component family:
@@ -129,7 +151,7 @@ Inside `src/openui3ds/`, the renderer is split by component family:
 
 ## Components
 
-Output written for OpenUI's React library renders here unchanged. The parser registers the official signatures, such as `Stat`, `TextContent`, `HorizontalBarChart`, `Accordion`, `Modal`, `RadioGroup`, `DatePicker` and `ImageBlock`. A normalization pass in `src/openui3ds/normalize.cpp` maps each one onto a native 3DS widget. The forms from the framework examples still work, such as `Row`, `Card(title, children, description)` and `Chart(type, labels, series)`. So do the older 3DS argument orders.
+Output written for OpenUI's React library renders here unchanged. The parser registers the official signatures, such as `Stat`, `TextContent`, `HorizontalBarChart`, `Accordion`, `Modal`, `RadioGroup`, `DatePicker`, and `ImageBlock`. A normalization pass in `src/openui3ds/normalize.cpp` maps each one onto a native 3DS widget. The forms from the framework examples still work, such as `Row`, `Card(title, children, description)`, and `Chart(type, labels, series)`. So do the older 3DS argument orders.
 
 The contest sample renders as-is:
 
@@ -149,21 +171,21 @@ There are more samples in [`examples/`](examples/). The simulator loads them as 
 
 </details>
 
-Every component has a native renderer. These work differently on two small screens:
+Every component has a native renderer. The components in this table work differently on two small screens:
 
 | Component | On the 3DS |
 | --- | --- |
-| `Image`, `ImageBlock`, `ImageGallery` | Downloaded over Wi-Fi in the background, or read from a `data:` URI or the SD card. They're decoded on the device with [stb_image](https://github.com/nothings/stb) and drawn as GPU textures. JPEG, PNG, GIF and BMP work. WebP and SVG don't. The alt text shows while an image loads or if it fails. |
-| `TextContent`, `MarkDownRenderer`, `Callout` | Markdown: headings, bullet and numbered lists, quotes, fenced code, tables, rules, and inline bold, italics, strikethrough, code and links. Links also become buttons on the touchscreen that show a QR code. |
-| `Modal` | Dims the page and shows a dialog in front of it, on the top screen in 3D and on the touchscreen with its controls. X or B closes it. |
+| `Image`, `ImageBlock`, `ImageGallery` | Downloaded over Wi-Fi in the background, or read from a `data:` URI or the SD card. They're decoded on the device with [stb_image](https://github.com/nothings/stb) and drawn as GPU textures. JPEG, PNG, GIF, and BMP work. WebP and SVG don't. The alt text shows while an image loads or if it fails. |
+| `TextContent`, `MarkDownRenderer`, `Callout` | Markdown: headings, bullet and numbered lists, quotes, fenced code, tables, rules, and inline bold, italics, strikethrough, code, and links. Links also become buttons on the touchscreen that show a QR code. |
+| `Modal` | Dims the page and shows a dialog in front of it, on the top screen in 3D and on the touchscreen with its controls. **X** or **B** closes it. |
 | `Carousel` | One slide at a time on the top screen, with arrows and position dots on the touchscreen. |
 | `SectionBlock` | Section headers on the touchscreen and the open section on the top screen. While the response streams, the newest section opens. When the stream ends, the first one opens, unless the user picked one. `isFoldable: false` shows every section under a flat header. |
 | `FollowUpBlock` | Rows on the touchscreen. Tapping one sends its text as the next user message. |
 | `DatePicker` | A field that opens a month calendar on the touchscreen while the top screen shows the selection. `range` mode stores `{from, to}`. |
-| `Icon`, `IconText`, `IconButton` | The 3DS has no lucide font. About 110 keywords from common lucide names, plus the `category` fallbacks, map onto 54 vector glyphs drawn with lines, circles and triangles. A keyword can appear anywhere in the name, so `circle-check` and `badge-check` both work. Other names show their first letter in a ring. |
+| `Icon`, `IconText`, `IconButton` | The 3DS has no lucide font. About 110 keywords from common lucide names, plus the `category` fallbacks, map onto 54 vector glyphs drawn with lines, circles, and triangles. A keyword can appear anywhere in the name, so `circle-check` and `badge-check` both work. Other names show their first letter in a ring. |
 | `SnippetCardBlock`, `OverviewCardBlock`, `ContextCardBlock`, `CompositeCardBlock`, `VisualCardBlock` | Cards in rows of equal height on the top screen: two per row, or three for overview cards. `layout: "carousel"` pages through them like `Carousel`. With an `action`, each card becomes a row on the touchscreen that sends the official `Selected item: {...}` context when tapped. A composite card's footer `Button` moves there too. |
 | `Chips`, `OptionCards` | Wrapping pills, or a two-column grid of cards, on the touchscreen. The selection is stored under `name` like the official components: a string for `single`, an array of strings for `multiple`. |
-| `EditableTable` | The table on the top screen, with edited cells in amber and the selected cell outlined. The touchscreen shows the same grid. Tap a cell to edit it with the software keyboard, or to cycle through a `select` column's options. Save Changes stores the `{id, values}[]` rows as the form field `name` and sends "Save Changes". Reset drops unsaved edits. |
+| `EditableTable` | The table on the top screen, with edited cells in amber and the selected cell outlined. The touchscreen shows the same grid. Tap a cell to edit it with the software keyboard, or to cycle through a `select` column's options. **Save Changes** stores the `{id, values}[]` rows as the form field `name` and sends "Save Changes". **Reset** drops unsaved edits. |
 | `ScatterChart` | One color per series, dot size from `z`, and each series at its own 3D depth. |
 
 `make -f Makefile.host render-check` renders all of these headless with 3D on. It renders every built-in demo, every file in `examples/`, and the Markdown and image tests in `tests/render/`. It also renders [`tests/render/all-components.oui`](tests/render/all-components.oui), a page that uses each component at least once. The check fails if a program has errors or if a component falls back to the unknown-component placeholder. It also fails if an image from a file or `data:` URI doesn't decode. CI runs it on every push.
@@ -172,11 +194,11 @@ Every component has a native renderer. These work differently on two small scree
 
 | Feature | How it works |
 | --- | --- |
-| Two screens | Components that show information render on the 400×240 top screen: `Header`, `Metric`, the charts, `Table`, `Text`, `Callout`, `CodeBlock` and `ProgressBar`. Controls go to the 320×240 touchscreen: `Form`, `Input`, `Select`, `Slider`, `Switch`, `Button` and the `Tabs` strip. A model can also place elements itself with `DualScreen(top, bottom)`. |
-| Stereoscopic 3D | The renderer draws the top screen once for each eye. The 3D slider, read with `osGet3DSliderState()`, scales the depth. Raised cards and charts also shift slightly as you tilt the console, using the accelerometer and gyroscope. |
-| Hardware as a `Query` | `Query("3ds_hardware", {}, defaults, refreshSeconds)` returns the battery level, charging state, Wi-Fi bars, 3D slider position, accelerometer and gyroscope readings, and uptime, read through `ptmu`, `ac` and `hid`. |
-| Voice prompts | Tap **Mic** on the dock and speak. The app records 16 kHz audio from the microphone (`MICU`) and sends it as a WAV file to Groq's free `whisper-large-v3-turbo` transcription API, over the same HTTPS stack. You can edit the transcript before it goes to the model. |
-| Keyboard and links | Tapping an `Input` opens the system keyboard (`swkbd`). Tapping an `@OpenUrl` button, or a web citation from the model, shows a QR code on the top screen, with an option to open the 3DS browser. |
+| Two screens | Components that show information render on the 400×240 top screen: `Header`, `Metric`, the charts, `Table`, `Text`, `Callout`, `CodeBlock`, and `ProgressBar`. Controls go to the 320×240 touchscreen: `Form`, `Input`, `Select`, `Slider`, `Switch`, `Button`, and the `Tabs` strip. A model can also place elements itself with `DualScreen(top, bottom)`. |
+| Stereoscopic 3D | The renderer draws the top screen once for each eye. The 3D slider, read with `osGet3DSliderState()`, scales the depth. Raised cards and charts also shift slightly as you tilt the console. The app reads the tilt from the accelerometer and gyroscope. |
+| Hardware as a `Query` | `Query("3ds_hardware", {}, defaults, refreshSeconds)` returns the battery level, charging state, Wi-Fi bars, 3D slider position, accelerometer and gyroscope readings, and uptime. The app reads them through `ptmu`, `ac`, and `hid`. |
+| Voice prompts | Tap **Mic** on the dock and speak. The app records 16 kHz audio from the microphone with `MICU`. It sends the audio as a WAV file to Groq's free `whisper-large-v3-turbo` transcription API, over the same HTTPS stack. You can edit the transcript before it goes to the model. |
+| Keyboard and links | Tapping an `Input` opens the system keyboard (`swkbd`). Tapping an `@OpenUrl` button, or a web citation from the model, shows a QR code on the top screen. A button on the touchscreen opens the 3DS browser instead. |
 | Wi-Fi HTTPS | The app links `3ds-curl` and `3ds-mbedtls` and calls the model's API directly with non-blocking `curl_multi_perform()`, with no proxy on your network. |
 
 ## Running it on a 3DS or in an emulator
@@ -185,7 +207,7 @@ Every component has a native renderer. These work differently on two small scree
 2. Copy it to `/3ds/openui3ds/openui3ds.3dsx` on your SD card, or open it in Azahar.
 3. On first launch a setup wizard appears. Tap **Skip setup** to go straight to the 7 built-in demos.
 
-The demos stream offline, so you can try everything with no API key or network. Press L and R to switch demos, and X to replay a stream.
+The demos stream offline, so you can try everything with no API key or network. Press **L** or **R** to switch demos, and **X** to replay a stream.
 
 For more pages, unzip `openui3ds-examples.zip` from the same release into `/3ds/openui3ds/` on the SD card. In Azahar, use its `sdmc` folder. The files show up as extra demos after the built-in ones.
 
@@ -241,7 +263,7 @@ make -f Makefile.host render-check
 
 ## Connecting a model
 
-On first launch, a setup wizard walks you through connecting a model and, optionally, a Groq key for voice. Press SELECT to open it again at any time.
+On first launch, a setup wizard helps you connect a model. It also asks for an optional Groq key for voice input. To open the wizard again, press **SELECT**. In demo 1, the first press applies the edit patch instead.
 
 ### Sign in with ChatGPT
 
@@ -249,7 +271,7 @@ This needs no API key. Tap **Sign In** on the bottom dock. The 3DS starts an OAu
 
 Scan the code with your phone and approve. The 3DS then saves the access and refresh tokens to `sdmc:/3ds/openui3ds/config.json`. The simulator saves them to `openui3ds_config.json`.
 
-After signing in, tap **ChatGPT OK** to pick from the models that `/v1/models` lists for your account. Requests go to the Responses API at `/v1/responses`, with `web_search` turned on.
+After you sign in, tap **ChatGPT OK** to pick from the models that `/v1/models` lists for your account. Requests go to the Responses API at `/v1/responses`, with `web_search` turned on.
 
 ### API key or local Ollama
 
@@ -284,6 +306,7 @@ Create a free key at [console.groq.com/keys](https://console.groq.com/keys). The
 | Y | S | Switch between the control deck and the stream and `$state` inspector |
 | SELECT | Tab | Apply the edit patch (demo 1), or open setup |
 | 3D slider | `[` or `]` | Adjust the 3D depth |
+| Hold L, then press Y | `--bench` flag | Run the benchmark in [Speed on a real 3DS](#speed-on-a-real-3ds) |
 | START | Esc | Quit |
 
 ## Embedding the library
@@ -316,7 +339,7 @@ while (true) {
 
 ### TLS certificates
 
-`3ds-mbedtls` has no certificate store of its own, and the 3DS's built-in one is too old for today's sites. Luma3DS and Homebrew Menu 2.4.2 and later ship Mozilla's bundle at `sdmc:/config/ssl/cacert.pem`. The app checks certificates against that file, or against `sdmc:/3ds/openui3ds/cacert.pem` if you put one there. With neither file, HTTPS still works but without certificate checks, so update Luma3DS if yours is missing.
+`3ds-mbedtls` has no certificate store of its own, and the 3DS's built-in one is too old for today's sites. Luma3DS and Homebrew Menu 2.4.2 and later ship Mozilla's bundle at `sdmc:/config/ssl/cacert.pem`. The app checks certificates against that file, or against `sdmc:/3ds/openui3ds/cacert.pem` if you put one there. With neither file, HTTPS still works but doesn't check certificates. If `sdmc:/config/ssl/cacert.pem` is missing, update Luma3DS.
 
 ### Image limits
 
