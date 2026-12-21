@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -230,6 +231,75 @@ static void runUnitTests() {
                      "root = Stack([Text(\"\" + b.value)])\n");
     assert(secondArgs.size() == 1 && secondArgs[0] == 7.0);
     assert((*dSess.rootTree().getProp("children")->arrVal)[0].getPropString("text") == "70");
+
+    // Spec 8.2 and 8.3: a failed query keeps its error until it succeeds. Neither a query that
+    // succeeds nor an unrelated state change clears it.
+    auto toolErrs = [](const Session& s) {
+        std::vector<std::string> out;
+        for (const auto& e : s.lastEval().errors) {
+            if (e.code == "tool-not-found" || e.code == "tool-error") out.push_back(e.code + " " + e.statementId);
+        }
+        return out;
+    };
+    Session errSess(lib);
+    errSess.registerTool("success", [](const Value&) { return ToolCallResult{true, Value::makeObject(), ""}; });
+    errSess.setProgram("root = Stack([])\nfail = Query(\"missing\", {}, null)\nok = Query(\"success\", {}, null)\n");
+    assert(toolErrs(errSess) == std::vector<std::string>{"tool-not-found fail"});
+    for (const auto& e : errSess.lastEval().errors) {
+        if (e.code != "tool-not-found") continue;
+        assert(e.source == "query" && e.toolName == "missing" && e.hint == "Available tools: success");
+    }
+    errSess.setState("$unrelated", Value::makeNumber(1));
+    assert(toolErrs(errSess) == std::vector<std::string>{"tool-not-found fail"});
+    errSess.tick(1000);
+    assert(toolErrs(errSess) == std::vector<std::string>{"tool-not-found fail"});
+    // A patch that removes the query removes its error. Recovery is an empty list.
+    errSess.applyPatch("fail = null");
+    assert(toolErrs(errSess).empty());
+
+    // A tool-error stays while the query keeps failing, and goes once it succeeds
+    Session flakySess(lib);
+    flakySess.registerTool("flaky", [](const Value& args) {
+        bool good = args.getField("good") && args.getField("good")->boolVal;
+        return good ? ToolCallResult{true, Value::makeObject({{"v", Value::makeNumber(1)}}), ""}
+                    : ToolCallResult{false, Value::makeNull(), "offline"};
+    });
+    flakySess.setProgram("$good = false\nq = Query(\"flaky\", {good: $good}, {v: 0})\nroot = Stack([Text(\"\" + q.v)])\n");
+    assert(toolErrs(flakySess) == std::vector<std::string>{"tool-error q"});
+    flakySess.setState("$other", Value::makeNumber(2));
+    assert(toolErrs(flakySess) == std::vector<std::string>{"tool-error q"});
+    flakySess.setState("$good", Value::makeBool(true));
+    assert(toolErrs(flakySess).empty());
+    assert((*flakySess.rootTree().getProp("children")->arrVal)[0].getPropString("text") == "1");
+
+    // A failed mutation reports its error until a later run succeeds
+    Session mutSess(lib);
+    bool saveWorks = false;
+    mutSess.registerTool("save", [&](const Value&) {
+        return saveWorks ? ToolCallResult{true, Value::makeObject(), ""} : ToolCallResult{false, Value::makeNull(), "disk full"};
+    });
+    mutSess.setProgram("m = Mutation(\"save\", {})\nroot = Stack([Button(\"Save\", @Run(m))])\n");
+    auto saveAction = [&]() { return *(*mutSess.rootTree().getProp("children")->arrVal)[0].getProp("action")->actVal; };
+    mutSess.dispatchAction(saveAction());
+    assert(toolErrs(mutSess) == std::vector<std::string>{"tool-error m"});
+    mutSess.setState("$x", Value::makeNumber(1));
+    assert(toolErrs(mutSess) == std::vector<std::string>{"tool-error m"});
+    saveWorks = true;
+    mutSess.dispatchAction(saveAction());
+    assert(toolErrs(mutSess).empty());
+
+    // Spec 6.1: refresh intervals too large for an integer, infinite or not a number don't
+    // refresh, and don't overflow a cast (-fsanitize=float-cast-overflow checks it in CI)
+    for (const char* interval : {"1e300", "1e999", "-1e999", "0 / 0", "-5", "0"}) {
+        Session refreshSess(lib);
+        int calls = 0;
+        refreshSess.registerTool("hello", [&](const Value&) { ++calls; return ToolCallResult{true, Value::makeObject(), ""}; });
+        refreshSess.setProgram(std::string("root = Stack([])\nq = Query(\"hello\", {}, {}, ") + interval + ")\n");
+        refreshSess.tick(1000);
+        refreshSess.tick(5000000);
+        refreshSess.tick(UINT64_MAX);
+        assert(calls <= 2);
+    }
 
     // Spec prompt.md 7.3: reading a stored message
     struct MsgCase { const char* raw; bool streaming; const char* want; };
@@ -927,7 +997,8 @@ static void fuzzPipeline(const fs::path& fixturesRoot) {
     static const char* tokens[] = {"(", ")", "[", "]", "{", "}", ",", ":", "\"", "'", "\\", "\n", "=", "==",
                                    "?", "@", "$", ".", "-", "!", "&&", "||", "null", "root = ", "Card(",
                                    "@Each(", "@Set(", "Query(", "Mutation(", "Action([", "\xF0\x9F", "\xC3",
-                                   "1e308", "-0", "$x = ", "```", "\"\\u", "@Run(", "x.y.z", "[0]"};
+                                   "1e308", "-0", "$x = ", "```", "\"\\u", "@Run(", "x.y.z", "[0]",
+                                   "1e300", "-1e300", "1e999", "-1e999", "4294967296", "-2147483649", "0 / 0"};
     const char* env = std::getenv("OPENUI_FUZZ_ITERS");
     int iters = env ? std::atoi(env) : 3000;
     const char* dump = std::getenv("OPENUI_FUZZ_DUMP");
@@ -935,6 +1006,13 @@ static void fuzzPipeline(const fs::path& fixturesRoot) {
     std::mt19937 rng(20261218);
     auto pick = [&](size_t n) { return n ? static_cast<size_t>(rng() % n) : 0; };
     LibrarySpec lib = createStandard3DSLibrary();
+    // Every tool the corpus names answers with its arguments, so queries and their refresh
+    // timers run on the mangled numbers too
+    std::set<std::string> toolNames;
+    static const std::regex toolRe("(?:Query|Mutation)\\(\\s*\"([A-Za-z_][A-Za-z0-9_]*)\"");
+    for (const auto& c : corpus) {
+        for (std::sregex_iterator it(c.begin(), c.end(), toolRe), e; it != e; ++it) toolNames.insert((*it)[1]);
+    }
 
     for (int i = 0; i < iters; ++i) {
         std::string src = corpus[pick(corpus.size())];
@@ -951,6 +1029,11 @@ static void fuzzPipeline(const fs::path& fixturesRoot) {
         }
         if (dump) std::ofstream(fs::path(dump) / ("fuzz" + std::to_string(i) + ".oui"), std::ios::binary) << src;
         Session session(lib);
+        for (const auto& name : toolNames) {
+            session.registerTool(name, [](const Value& args) {
+                return ToolCallResult{true, Value::makeObject({{"args", args}, {"rows", Value::makeArray({args})}}), ""};
+            });
+        }
         for (size_t pos = 0; pos < src.size();) {
             size_t n = 1 + pick(24);
             session.pushChunk(src.substr(pos, n));
@@ -958,6 +1041,8 @@ static void fuzzPipeline(const fs::path& fixturesRoot) {
             pos += n;
         }
         session.finishStream();
+        session.tick(1000);
+        session.tick(UINT64_MAX / 2);
         session.applyPatch(corpus[pick(corpus.size())].substr(0, pick(300)));
         openui3ds::normalizeTree(session.rootTree());
     }
@@ -1105,6 +1190,14 @@ static int testSseDecoder() {
     const std::string sseError = "data: {\"choices\":[{\"delta\":{\"content\":\"root = \"}}]}\n\n"
                                  "data: {\"type\":\"error\",\"code\":\"rate_limit\",\"message\":\"Rate limit reached\"}\n\n";
     const std::string noFinalNewline = "data: {\"choices\":[{\"delta\":{\"content\":\"root = Text(\\\"hi\\\")\"}}]}";
+    // One event whose JSON spans two data: lines. The lines join with \n into one payload.
+    const std::string multiLine = "data: {\"choices\":[\ndata: {\"delta\":{\"content\":\"hi\"}}]}\n\n";
+    // Lines that end with \r alone, which the SSE standard allows
+    const std::string crOnly = "data: {\"choices\":[{\"delta\":{\"content\":\"ro\"}}]}\r\r"
+                               "data: {\"choices\":[{\"delta\":{\"content\":\"ot\"}}]}\r\rdata: [DONE]\r\r";
+    // Two JSON objects on back-to-back data: lines with no blank line between them
+    const std::string noBlankLine = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n"
+                                    "data: {\"choices\":[{\"delta\":{\"content\":\"b\"}}]}\n\n";
 
     struct Case {
         const char* name;
@@ -1122,6 +1215,9 @@ static int testSseDecoder() {
         {"error event", sseError, "root = ", true, false, "Rate limit reached"},
         {"last event without a newline", noFinalNewline, "root = Text(\"hi\")", true, false, ""},
         {"two-byte raw body", "ro", "ro", false, false, ""},
+        {"event split over two data: lines", multiLine, "hi", true, false, ""},
+        {"lines ending in \\r", crOnly, "root", true, true, ""},
+        {"data: lines with no blank line between", noBlankLine, "ab", true, false, ""},
     };
 
     std::mt19937 rng(7);

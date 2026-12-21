@@ -160,6 +160,13 @@ private:
     std::unordered_map<std::string, Value> mutationResults_;
     std::set<std::string> cyclicQueries_;
     std::unordered_map<std::string, std::set<std::string>> queryDeps_;
+    // Spec 8.2 and 8.3: a query or mutation whose last call failed keeps its tool-not-found or
+    // tool-error in the error list until a call succeeds. Keyed by statement id.
+    std::map<std::string, OpenUIError> toolErrors_;
+    bool toolErrorsChanged_ = false;  // a query's error changed since the last reevaluate
+    bool setToolError(const std::string& statementId, bool isMutation, const std::string& code,
+                      const std::string& toolName, const std::string& detail);
+    bool clearToolError(const std::string& statementId);
 
     // Spec 6.1: a query that reads another query's result waits until that query has one
     bool queryReady(const QueryDef& q) const;
@@ -176,7 +183,7 @@ private:
     // the call is in flight (it stays in pendingCalls_ under `id`).
     bool invokeTool(const ToolEntry& tool, ToolCallId id, const Value& args, ToolCallResult& out);
     bool applyQueryResult(const std::string& queryId, const std::string& toolName, ToolCallResult res);
-    bool applyMutationResult(const std::string& mutationId, ToolCallResult res);
+    bool applyMutationResult(const std::string& mutationId, const std::string& toolName, ToolCallResult res);
     void dropPendingCalls();  // forget calls made for the program being replaced
     Value buildFormStateSnapshot(const std::string& formName) const;
     void emitEvent(const HostEvent& ev); // records it (capped) and calls the host callback

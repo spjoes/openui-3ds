@@ -47,22 +47,73 @@ void SseDecoder::feed(const char* data, size_t len) {
     }
 }
 
+// Lines end with \r\n, \n or \r (WHATWG HTML, "Server-sent events", 9.2.6). A \r at the end of
+// the buffer may be the first half of \r\n, so skipLf_ drops a \n that arrives in the next read.
 void SseDecoder::readLines() {
     size_t pos = 0;
-    while (true) {
-        size_t nl = buf_.find('\n', pos);
-        if (nl == std::string::npos) break;
-        std::string line = buf_.substr(pos, nl - pos);
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        pos = nl + 1;
-        if (line.rfind("data:", 0) == 0) {
-            size_t ws = 5;
-            while (ws < line.size() && line[ws] == ' ') ++ws;
-            onData(line.substr(ws));
+    if (skipLf_ && !buf_.empty()) {
+        if (buf_[0] == '\n') pos = 1;
+        skipLf_ = false;
+    }
+    while (pos < buf_.size()) {
+        size_t end = buf_.find_first_of("\r\n", pos);
+        if (end == std::string::npos) break;
+        onLine(buf_.substr(pos, end - pos));
+        if (buf_[end] == '\r') {
+            if (end + 1 < buf_.size()) {
+                pos = end + (buf_[end + 1] == '\n' ? 2 : 1);
+            } else {
+                skipLf_ = true;
+                pos = end + 1;
+            }
+        } else {
+            pos = end + 1;
         }
-        // event:, id:, retry: and comment lines carry nothing this client needs
     }
     buf_.erase(0, pos);
+}
+
+// A blank line ends the event. The data: lines of one event are one payload, joined with \n.
+// Only data: matters here: event:, id:, retry: and comments carry nothing this client needs.
+void SseDecoder::onLine(const std::string& line) {
+    if (line.empty()) {
+        dispatch();
+        return;
+    }
+    if (line[0] == ':') return;
+    size_t colon = line.find(':');
+    std::string field = line.substr(0, colon);
+    if (field != "data") return;
+    std::string value;
+    if (colon != std::string::npos) {
+        size_t from = colon + 1;
+        if (from < line.size() && line[from] == ' ') ++from;  // one space, no more
+        value = line.substr(from);
+    }
+    if (hasData_) data_ += '\n';
+    data_ += value;
+    hasData_ = true;
+}
+
+void SseDecoder::dispatch() {
+    if (!hasData_) return;
+    std::string payload;
+    payload.swap(data_);
+    hasData_ = false;
+    openui::Value probe;
+    if (payload == "[DONE]" || payload.find('\n') == std::string::npos || openui::parseJson(payload, probe)) {
+        onData(payload);
+        return;
+    }
+    // Some servers send one JSON object per data: line and no blank line between them. When the
+    // joined payload is not JSON, each line is read as its own payload.
+    size_t pos = 0;
+    while (pos <= payload.size()) {
+        size_t nl = payload.find('\n', pos);
+        if (nl == std::string::npos) nl = payload.size();
+        onData(payload.substr(pos, nl - pos));
+        pos = nl + 1;
+    }
 }
 
 void SseDecoder::onData(const std::string& payload) {
@@ -121,8 +172,13 @@ void SseDecoder::finish() {
         text_ += buf_;
         buf_.clear();
     } else if (mode_ == Mode::Sse) {
-        // A last event without its closing newline
-        if (!buf_.empty()) feed("\n", 1);
+        // The SSE standard drops an event that the end of the body cuts off. A model's last
+        // event can arrive without its blank line and still holds text, so it's read.
+        if (!buf_.empty()) {
+            onLine(buf_);
+            buf_.clear();
+        }
+        dispatch();
     } else if (mode_ == Mode::HeldJson) {
         // A non-streaming completion: {"choices":[{"message":{"content":"..."}}]}
         openui::Value doc;

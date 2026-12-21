@@ -50,10 +50,12 @@ On Linux you can also run the simulator without building it. Download `openui3ds
   - forms with all 9 validation rules
   - `Query` and `Mutation` tools, and actions
   - incremental edits (patches)
+- Tool errors follow sections 8.2 and 8.3. A query or mutation whose call failed keeps its `tool-not-found` or `tool-error` in the error list until a later call succeeds. Another query's success or a state change doesn't clear it. The `tool-not-found` hint lists the registered tools.
 
 ### Streaming
 
 - The streaming parser closes unfinished brackets and strings as tokens arrive, so the renderer draws the UI on every frame mid-stream. The parser re-parses only the statement that changed.
+- Each chunk evaluates the whole program once. A new statement can change what earlier statements resolve to, because a reference can point at a statement that hasn't arrived yet. Evaluating everything keeps every frame equal to a batch parse of the text so far. On an Old 3DS, parsing and evaluating a chunk takes 5.6 ms at the median, measured before v1.3.7, which halved that time in the simulator.
 - A render test checks that streaming doesn't change the final screen. It streams every demo, every example, and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 25,137 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
 - The same test uses form controls while the stream is still arriving. It types into each `Input` and taps each `Switch`, `Select`, `Slider`, and radio button in the first frame it can be tapped. All 19 controls are used with more of the program still to come, and each keeps its value to the end of the stream.
 - The test also picks a tab, a section, and a carousel slide in the first frame each one appears. These selections are the renderer's own state, not `$state`. All 8 picks still hold when the stream ends.
@@ -61,7 +63,7 @@ On Linux you can also run the simulator without building it. Download `openui3ds
 - Section 4 of the spec says streaming must give the same result as parsing. The conformance runner tests that rule on every case:
   - It parses each streaming case again as a single batch.
   - It streams every other case one character at a time and evaluates each partial frame. The last frame must give the same result.
-- `SseDecoder` turns the HTTP response into OpenUI Lang. It reads Chat Completions SSE, Responses API events, a non-streaming JSON completion, and a raw OpenUI Lang body. A unit test feeds it 8 bodies whole, 1 byte at a time, and in random chunks. Each must decode to the same text every time.
+- `SseDecoder` turns the HTTP response into OpenUI Lang. It reads Chat Completions SSE, Responses API events, a non-streaming JSON completion, and a raw OpenUI Lang body. It reads SSE by the [WHATWG rules](https://html.spec.whatwg.org/multipage/server-sent-events.html#event-stream-interpretation): the `data:` lines of one event join with a newline, a blank line ends the event, and a line can end with `\r\n`, `\n`, or `\r`. A unit test feeds it 11 bodies whole, 1 byte at a time, and in random chunks. Each must decode to the same text every time.
 - The 3DS streams over its own Wi-Fi, with HTTPS straight to the model's API: OpenAI, ChatGPT sign-in, OpenRouter, Groq, Gemini, or Ollama. There's no relay server. Patches update a UI that's already on screen.
 - Images download without blocking, through curl's multi interface, and decode one per frame, so the page keeps streaming while they load.
 
@@ -98,7 +100,7 @@ To measure a 3DS yourself, hold **L** and press **Y** in the app. It shows a sum
   - CI fails on any difference that isn't in the file.
 - CI runs these steps on every push:
   - builds the `.3dsx` with devkitARM
-  - runs the unit and conformance suites, then runs them again under ASan and UBSan
+  - runs the unit and conformance suites, then runs them again under ASan and UBSan, with `float-cast-overflow` on
   - renders every demo, every example, and all 94 components headless
   - runs the render test and the differential test above
   - fuzzes the pipeline with thousands of malformed programs. Each one goes through parsing, evaluation, edits, and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
@@ -346,6 +348,7 @@ With neither file, HTTPS requests fail with "No CA bundle", and the app sends no
 ### Image limits
 
 Downloads are capped at 6 MB and 6 megapixels, decoded one per frame, and scaled down to at most 512 px on the long side. Up to 12 stay in texture memory. The app frees older ones and reloads them if they come back on screen. Relative paths are read from `sdmc:/3ds/openui3ds/`.
+
 
 ### If the ChatGPT callback is blocked
 

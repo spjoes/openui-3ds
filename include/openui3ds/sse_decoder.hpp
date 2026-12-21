@@ -36,10 +36,15 @@ private:
     enum class Mode { Unknown, Sse, Raw, HeldJson };
     void decideMode();
     void readLines();
+    void onLine(const std::string& line);
+    void dispatch();
     void onData(const std::string& payload);
 
     Mode mode_ = Mode::Unknown;
     std::string buf_;
+    std::string data_;           // the current event's data lines, joined with \n
+    bool hasData_ = false;
+    bool skipLf_ = false;        // the last line ended with \r, so a \n that follows is part of it
     std::string text_;
     std::string status_;
     std::string error_;

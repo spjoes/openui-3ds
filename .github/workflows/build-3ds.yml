@@ -41,7 +41,7 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=0
         run: |
-          SAN="-std=c++17 -O1 -g -Wall -Wextra -Iinclude -I. -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+          SAN="-std=c++17 -O1 -g -Wall -Wextra -Iinclude -I. -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all"
           make -f Makefile.host CXX=g++ BUILD=build-asan CXXFLAGS="$SAN" render-fuzz \
             FIXTURES=/tmp/openui-spec/spec/fixtures/1.0 FUZZ_ITERS=300
           OPENUI_FUZZ_ITERS=20000 ./build-asan/test_conformance /tmp/openui-spec/spec/fixtures/1.0

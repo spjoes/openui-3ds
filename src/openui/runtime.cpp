@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <regex>
 
@@ -162,6 +164,7 @@ void Session::reset() {
     mutationResults_.clear();
     cyclicQueries_.clear();
     emittedEvents_.clear();
+    toolErrors_.clear();
     pendingCalls_.clear();
     queryInFlight_.clear();
     mutationInFlight_.clear();
@@ -177,6 +180,7 @@ void Session::setProgram(const std::string& fullSource) {
 }
 
 void Session::pushChunk(const std::string& chunk) {
+    if (!streaming_) toolErrors_.clear();  // spec 8.3: a new stream starts with no errors
     streaming_ = true;
     program_ = streamer_.push(chunk);
     rawSource_ = streamer_.rawBuffer();
@@ -226,6 +230,61 @@ void Session::reevaluate() {
     // The defaults don't read the state store, so they go into it before the tree is built,
     // which then reads them in one pass.
     evalResult_ = evaluateProgram(ctx, [this](const EvalResult& r) { applyStateDefaults(r.stateDefaults); });
+    toolErrorsChanged_ = false;
+
+    // The failed tool calls of queries and mutations still in the program, in program order
+    if (toolErrors_.empty()) return;
+    std::set<std::string> live;
+    for (const auto& q : program_.queries) {
+        live.insert(q.id);
+        auto it = toolErrors_.find(q.id);
+        if (it != toolErrors_.end()) evalResult_.errors.push_back(it->second);
+    }
+    for (const auto& m : program_.mutations) {
+        live.insert(m.id);
+        auto it = toolErrors_.find(m.id);
+        if (it != toolErrors_.end()) evalResult_.errors.push_back(it->second);
+    }
+    // A statement a patch removed takes its error with it
+    for (auto it = toolErrors_.begin(); it != toolErrors_.end();) {
+        if (!streaming_ && !live.count(it->first)) it = toolErrors_.erase(it);
+        else ++it;
+    }
+}
+
+bool Session::setToolError(const std::string& statementId, bool isMutation, const std::string& code,
+                           const std::string& toolName, const std::string& detail) {
+    OpenUIError err;
+    err.source = isMutation ? "mutation" : "query";
+    err.code = code;
+    err.statementId = statementId;
+    err.component = isMutation ? "Mutation" : "Query";
+    err.toolName = toolName;
+    const char* kind = isMutation ? "Mutation" : "Query";
+    if (code == "tool-not-found") {
+        err.message = std::string(kind) + " tool \"" + toolName + "\" not found";
+        // Spec 6.4: the hint lists the tools
+        std::vector<std::string> names;
+        for (const auto& kv : tools_) names.push_back(kv.first);
+        std::sort(names.begin(), names.end());
+        if (!names.empty()) {
+            err.hint = "Available tools: ";
+            for (size_t i = 0; i < names.size(); ++i) err.hint += (i ? ", " : "") + names[i];
+        }
+    } else {
+        err.message = std::string(kind) + " \"" + toolName + "\" failed: " + detail;
+    }
+    auto it = toolErrors_.find(statementId);
+    if (it != toolErrors_.end() && it->second.code == err.code && it->second.message == err.message &&
+        it->second.hint == err.hint) {
+        return false;
+    }
+    toolErrors_[statementId] = std::move(err);
+    return true;
+}
+
+bool Session::clearToolError(const std::string& statementId) {
+    return toolErrors_.erase(statementId) > 0;
 }
 
 void Session::tick(uint64_t nowMs) {
@@ -243,8 +302,11 @@ void Session::tick(uint64_t nowMs) {
         if (!q.refreshExpr || cyclicQueries_.count(q.id) || !queryReady(q)) continue;
         if (queryInFlight_.count(q.id)) continue;  // a slow tool's refresh waits for its last fetch
         double sec = evaluateStandaloneExpr(q.refreshExpr, ctx).toNumber();
-        if (sec <= 0.0) continue;
-        uint64_t intervalMs = static_cast<uint64_t>(sec * 1000.0);
+        // Zero, negative, NaN and infinite intervals never refresh. A finite interval too long
+        // for a uint64_t of milliseconds is held at the largest one.
+        if (!(sec > 0.0) || !std::isfinite(sec)) continue;
+        double ms = sec * 1000.0;
+        uint64_t intervalMs = ms >= 18446744073709549568.0 ? UINT64_MAX : static_cast<uint64_t>(ms);
         uint64_t last = lastQueryRunMs_.count(q.id) ? lastQueryRunMs_[q.id] : 0;
         if (last == 0 || (nowMs - last) >= intervalMs) {
             lastQueryRunMs_[q.id] = nowMs;
@@ -254,6 +316,8 @@ void Session::tick(uint64_t nowMs) {
     if (anyUpdated) {
         reevaluate();
         runQueries(false);  // queries that read a refreshed result run again
+    } else if (toolErrorsChanged_) {
+        reevaluate();
     }
 }
 
@@ -377,6 +441,8 @@ bool Session::completeToolCall(ToolCallId id, ToolCallResult result) {
         if (applyQueryResult(call.statementId, call.toolName, std::move(result))) {
             reevaluate();
             runQueries(false);  // queries that read it run again, or for the first time
+        } else if (toolErrorsChanged_) {
+            reevaluate();
         }
         return true;
     }
@@ -384,7 +450,7 @@ bool Session::completeToolCall(ToolCallId id, ToolCallResult result) {
     auto mi = mutationInFlight_.find(call.statementId);
     if (mi == mutationInFlight_.end() || mi->second != id) return false;
     mutationInFlight_.erase(mi);
-    bool ok = applyMutationResult(call.statementId, std::move(result));
+    bool ok = applyMutationResult(call.statementId, call.toolName, std::move(result));
     // Spec 6.3: the action awaited this mutation. It goes on if it succeeded and stops if not.
     if (ok && call.resumesAction) runActionSteps(call.remainingSteps, 0, call.formName);
     return true;
@@ -429,7 +495,7 @@ void Session::runQueries(bool forceAll) {
         if (!changed) break;
         anyChanged = true;
     }
-    if (anyChanged) {
+    if (anyChanged || toolErrorsChanged_) {
         reevaluate();
     }
 }
@@ -455,13 +521,8 @@ bool Session::runSingleQuery(const QueryDef& q, bool force) {
 
     auto it = tools_.find(toolName);
     if (it == tools_.end()) {
-        OpenUIError err;
-        err.source = "query";
-        err.code = "tool-not-found";
-        err.statementId = q.id;
-        err.toolName = toolName;
-        err.message = "Unknown tool: " + toolName;
-        evalResult_.errors.push_back(std::move(err));
+        // Spec 8.2: the query keeps its defaults or last good data, and reports the error
+        if (setToolError(q.id, false, "tool-not-found", toolName, "")) toolErrorsChanged_ = true;
         return false;
     }
 
@@ -480,16 +541,11 @@ bool Session::runSingleQuery(const QueryDef& q, bool force) {
 
 bool Session::applyQueryResult(const std::string& queryId, const std::string& toolName, ToolCallResult res) {
     if (res.ok) {
+        if (clearToolError(queryId)) toolErrorsChanged_ = true;
         queryResults_[queryId] = std::move(res.data);
         return true;
     }
-    OpenUIError err;
-    err.source = "query";
-    err.code = "tool-error";
-    err.statementId = queryId;
-    err.toolName = toolName;
-    err.message = res.error;
-    evalResult_.errors.push_back(std::move(err));
+    if (setToolError(queryId, false, "tool-error", toolName, res.error)) toolErrorsChanged_ = true;
     return false;
 }
 
@@ -511,6 +567,7 @@ Session::RunOutcome Session::runSingleMutation(const MutationDef& m, ToolCallId*
 
     auto it = tools_.find(toolName);
     if (it == tools_.end()) {
+        setToolError(m.id, true, "tool-not-found", toolName, "");
         mutationResults_[m.id] = Value::makeObject({
             {"status", Value::makeString("error")},
             {"data", Value::makeNull()},
@@ -527,7 +584,7 @@ Session::RunOutcome Session::runSingleMutation(const MutationDef& m, ToolCallId*
     pc.toolName = toolName;
     ToolCallResult res;
     if (invokeTool(it->second, id, argsVal, res)) {
-        return applyMutationResult(m.id, std::move(res)) ? RunOutcome::Succeeded : RunOutcome::Failed;
+        return applyMutationResult(m.id, toolName, std::move(res)) ? RunOutcome::Succeeded : RunOutcome::Failed;
     }
 
     // Spec 6.2: status is loading until the result arrives. The last data stays readable.
@@ -544,14 +601,16 @@ Session::RunOutcome Session::runSingleMutation(const MutationDef& m, ToolCallId*
     return RunOutcome::Pending;
 }
 
-bool Session::applyMutationResult(const std::string& mutationId, ToolCallResult res) {
+bool Session::applyMutationResult(const std::string& mutationId, const std::string& toolName, ToolCallResult res) {
     if (res.ok) {
+        clearToolError(mutationId);
         mutationResults_[mutationId] = Value::makeObject({
             {"status", Value::makeString("success")},
             {"data", std::move(res.data)},
             {"error", Value::makeNull()}
         });
     } else {
+        setToolError(mutationId, true, "tool-error", toolName, res.error);
         mutationResults_[mutationId] = Value::makeObject({
             {"status", Value::makeString("error")},
             {"data", Value::makeNull()},
