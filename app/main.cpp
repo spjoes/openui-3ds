@@ -87,8 +87,9 @@ int main(int argc, char** argv) {
     //                --taps "x,y;x,y" (tap the touchscreen at these points before the screenshot),
     //                --bench (run the benchmark in app/bench.hpp, print the summary and exit)
     std::string argDemo, argFile, argShot, argRecordDir;
-    int argShotDelayMs = 0;
-    int argRecordMs = 0;
+    // Only the simulator reads these two, so the 3DS build would warn that they're unused
+    [[maybe_unused]] int argShotDelayMs = 0;
+    [[maybe_unused]] int argRecordMs = 0;
     std::vector<std::pair<float, float>> argTaps;
     bool argCheckAll = false;
     std::string argRenderDir;

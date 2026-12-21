@@ -30,7 +30,7 @@ F=/tmp/openui-spec/spec/fixtures/1.0
 | Every complete program gives the same result as the official `lang-core`, in any chunking. The 2,108 cut-off or mutated programs that differ are listed by cause. | `make -f Makefile.host differential FIXTURES=$F` (needs Node) |
 | All 94 components render, including the chat library. | `make -f Makefile.host render-check` |
 | Programs nested up to 50,000 levels deep don't crash. `lang-core` overflows its stack on several of them. | `make -f Makefile.host test deep-check FIXTURES=$F` |
-| On an Old 3DS, the median streamed frame takes 16.5 ms, one screen refresh at 60 FPS. 95% take at most 33.2 ms, two refreshes, and the slowest takes 33.8 ms. The CSVs come from a real 3DS, and [Speed on a real 3DS](#speed-on-a-real-3ds) says how to make your own. | `python3 tools/bench_table.py docs/bench/bench-old3ds.csv docs/bench/bench-old3ds-3d.csv` |
+| On an Old 3DS, the median streamed frame takes 16.5 ms, one screen refresh at 60 FPS. 95% take at most 33.2 ms, two refreshes. [Speed on a real 3DS](#speed-on-a-real-3ds) says how to measure your own 3DS. | `python3 tools/bench_table.py docs/bench/bench-old3ds.csv docs/bench/bench-old3ds-3d.csv` |
 
 On Linux you can also run the simulator without building it. Download `openui3ds-sim-linux-x86_64.tar.gz` from the [latest release](https://github.com/spjoes/openui-3ds/releases/latest), unpack it, and run `./openui3ds_sim` in the `openui3ds-sim` folder. It needs SDL2 and libcurl: `sudo apt install libsdl2-2.0-0 curl`.
 
@@ -55,7 +55,7 @@ On Linux you can also run the simulator without building it. Download `openui3ds
 ### Streaming
 
 - The streaming parser closes unfinished brackets and strings as tokens arrive, so the renderer draws the UI on every frame mid-stream. The parser re-parses only the statement that changed.
-- Each chunk evaluates the whole program once. A new statement can change what earlier statements resolve to, because a reference can point at a statement that hasn't arrived yet. Evaluating everything keeps every frame equal to a batch parse of the text so far. On an Old 3DS, parsing and evaluating a chunk takes 3.8 ms at the median, down from 5.6 ms before v1.3.7.
+- After each chunk, the runtime evaluates the whole program once. A new statement can change what earlier statements resolve to, because a reference can point at a statement that hasn't arrived yet. Evaluating everything keeps every frame equal to a batch parse of the text so far. On an Old 3DS, parsing and evaluating a chunk takes 3.8 ms at the median, down from 5.6 ms in v1.3.5.
 - A render test checks that streaming doesn't change the final screen. It streams every demo, every example, and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 25,137 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
 - The same test uses form controls while the stream is still arriving. It types into each `Input` and taps each `Switch`, `Select`, `Slider`, and radio button in the first frame it can be tapped. All 19 controls are used with more of the program still to come, and each keeps its value to the end of the stream.
 - The test also picks a tab, a section, and a carousel slide in the first frame each one appears. These selections are the renderer's own state, not `$state`. All 8 picks still hold when the stream ends.
@@ -121,11 +121,11 @@ To measure a 3DS yourself, hold **L** and press **Y** in the app. It shows a sum
   - runs the unit and conformance suites, then runs them again under ASan and UBSan, with `float-cast-overflow` on
   - renders every demo, every example, and all 94 components headless
   - runs the render test and the differential test above
-  - fuzzes the pipeline with thousands of malformed programs. Each one goes through parsing, evaluation, edits, and rendering. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
+  - fuzzes the pipeline under ASan and UBSan. 20,000 malformed programs go through parsing, evaluation, and edits. Another 300 also go through the renderer. Some are cut short or spliced, and some have stray tokens or bad UTF-8. Section 10 of the spec says generated content must never crash the host.
   - feeds the pipeline 13 deeply nested programs, from 5,000 nested brackets to a 50,000-term sum.
 - Nesting is capped at 256 levels. Past that, the deeper part becomes null with a `parse-exception` error, and the rest of the statement and the page still render. A chain of references deeper than the limit stops there with a `runtime-error`. An operator chain such as `1 + 1 + 1` counts as one level, since the evaluator walks it in a loop, up to 2,048 terms.
-- `make deep-check` renders the deepest programs the limits allow with the stack capped at 1 MB. The 3DS build sets a 2 MB stack. The official `lang-core` crashes with a stack overflow on several of these inputs.
-- The build has no compiler warnings.
+- `make -f Makefile.host deep-check` renders the deepest programs the limits allow with the stack capped at 1 MB. The 3DS build sets a 2 MB stack. The official `lang-core` crashes with a stack overflow on several of these inputs.
+- The 3DS and desktop builds compile with `-Wall -Wextra` and no warnings.
 - Layout and text measurement are cached for each frame. [Speed on a real 3DS](#speed-on-a-real-3ds) has the frame times on an Old 3DS.
 
 Run these commands to make the same checks yourself:
@@ -262,7 +262,7 @@ git clone --depth 1 https://github.com/thesysdev/openui.git /tmp/openui-spec
 # The dual-screen simulator
 ./build/openui3ds_sim
 
-# Render every demo, example and tests/render/*.oui headless, as CI does
+# Render every demo, example, and tests/render/*.oui headless, as CI does
 make -f Makefile.host render-check
 ```
 
@@ -283,7 +283,7 @@ make -f Makefile.host render-check
 
 ## Connecting a model
 
-On first launch, a setup wizard helps you connect a model. It also asks for an optional Groq key for voice input. To open the wizard again, press **SELECT**. In demo 1, the first press applies the edit patch instead.
+On first launch, a setup wizard helps you connect a model. It also asks for an optional Groq key for voice input. HTTPS needs a CA bundle on the SD card, as [TLS certificates](#tls-certificates) explains. To open the wizard again, press **SELECT**. In demo 1, the first press applies the edit patch instead.
 
 ### Sign in with ChatGPT
 
@@ -295,7 +295,7 @@ After you sign in, tap **ChatGPT OK** to pick from the models that `/v1/models` 
 
 ### API key or local Ollama
 
-Create `sdmc:/3ds/openui3ds/config.json` with your endpoint, model and key, or set `OPENAI_API_KEY`. On desktop, name the file `openui3ds_config.json`. A config file looks like this:
+Create `sdmc:/3ds/openui3ds/config.json` with your endpoint, model, and key, or set `OPENAI_API_KEY`. On desktop, name the file `openui3ds_config.json`. A config file looks like this:
 
 ```json
 {
@@ -305,7 +305,7 @@ Create `sdmc:/3ds/openui3ds/config.json` with your endpoint, model and key, or s
 }
 ```
 
-Any OpenAI-compatible endpoint works: OpenAI, OpenRouter, Groq, Gemini's OpenAI endpoint, or `http://<lan-ip>:11434/v1/chat/completions` for Ollama. If you enter a key starting with `sk-or-` or `gsk_` in the wizard, it switches the endpoint to OpenRouter or Groq for you.
+Any OpenAI-compatible endpoint works: OpenAI, OpenRouter, Groq, Gemini's OpenAI endpoint, or `http://<lan-ip>:11434/v1/chat/completions` for Ollama. If you enter a key that starts with `sk-or-` or `gsk_` in the wizard, it switches the endpoint to OpenRouter or Groq for you.
 
 ### Voice input
 
@@ -355,7 +355,7 @@ while (true) {
 }
 ```
 
-## Notes
+## Limits and troubleshooting
 
 ### TLS certificates
 

@@ -41,7 +41,8 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=0
         run: |
-          SAN="-std=c++17 -O1 -g -Wall -Wextra -Iinclude -I. -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all"
+          # Under -fsanitize, GCC 15 reports a false -Wmaybe-uninitialized inside libstdc++'s std::regex
+          SAN="-std=c++17 -O1 -g -Wall -Wextra -Iinclude -I. -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -Wno-maybe-uninitialized"
           make -f Makefile.host CXX=g++ BUILD=build-asan CXXFLAGS="$SAN" render-fuzz \
             FIXTURES=/tmp/openui-spec/spec/fixtures/1.0 FUZZ_ITERS=300
           OPENUI_FUZZ_ITERS=20000 ./build-asan/test_conformance /tmp/openui-spec/spec/fixtures/1.0
