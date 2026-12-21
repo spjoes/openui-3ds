@@ -165,6 +165,7 @@ void Session::reset() {
     cyclicQueries_.clear();
     emittedEvents_.clear();
     toolErrors_.clear();
+    failedQueries_.clear();
     pendingCalls_.clear();
     queryInFlight_.clear();
     mutationInFlight_.clear();
@@ -180,7 +181,12 @@ void Session::setProgram(const std::string& fullSource) {
 }
 
 void Session::pushChunk(const std::string& chunk) {
-    if (!streaming_) toolErrors_.clear();  // spec 8.3: a new stream starts with no errors
+    if (!streaming_) {
+        // A new stream replaces the program, so a call made for the old one can't land in it.
+        // Its query runs again when this stream ends. Spec 8.3: the stream starts with no errors.
+        dropPendingCalls();
+        toolErrors_.clear();
+    }
     streaming_ = true;
     program_ = streamer_.push(chunk);
     rawSource_ = streamer_.rawBuffer();
@@ -426,15 +432,8 @@ bool Session::completeToolCall(ToolCallId id, ToolCallResult result) {
     PendingCall call = std::move(it->second);
     pendingCalls_.erase(it);
 
-    // Calls never start while streaming, so a stream replaced the program since this one began
-    if (streaming_) {
-        dropPendingCalls();
-        return false;
-    }
-
     if (!call.isMutation) {
-        // Spec 6.1: a result for stale arguments is discarded. The latest fetch is the only one
-        // that may land, and starting one for new arguments replaced this call.
+        // Only the latest fetch may land. runSingleQuery drops a call when its arguments change.
         auto qi = queryInFlight_.find(call.statementId);
         if (qi == queryInFlight_.end() || qi->second != id) return false;
         queryInFlight_.erase(qi);
@@ -468,9 +467,45 @@ bool Session::queryReady(const QueryDef& q) const {
     auto it = queryDeps_.find(q.id);
     if (it == queryDeps_.end()) return true;
     for (const auto& dep : it->second) {
-        if (!queryResults_.count(dep)) return false;
+        if (!queryResults_.count(dep) || failedQueries_.count(dep)) return false;
     }
     return true;
+}
+
+std::vector<const QueryDef*> Session::queriesInDependencyOrder() const {
+    // Kahn's algorithm over queryDeps_, keeping program order among queries that are ready
+    // together. Queries in a cycle never become ready. They don't run (spec 6.1), so they go last.
+    const auto& qs = program_.queries;
+    std::unordered_map<std::string, size_t> index;
+    for (size_t i = 0; i < qs.size(); ++i) index[qs[i].id] = i;
+    std::vector<size_t> waitingOn(qs.size(), 0);
+    std::vector<std::vector<size_t>> readers(qs.size());
+    for (size_t i = 0; i < qs.size(); ++i) {
+        auto d = queryDeps_.find(qs[i].id);
+        if (d == queryDeps_.end()) continue;
+        for (const auto& dep : d->second) {
+            auto j = index.find(dep);
+            if (j == index.end() || j->second == i) continue;
+            ++waitingOn[i];
+            readers[j->second].push_back(i);
+        }
+    }
+    std::vector<size_t> queue;
+    for (size_t i = 0; i < qs.size(); ++i) {
+        if (waitingOn[i] == 0) queue.push_back(i);
+    }
+    std::vector<const QueryDef*> order;
+    order.reserve(qs.size());
+    for (size_t k = 0; k < queue.size(); ++k) {
+        order.push_back(&qs[queue[k]]);
+        for (size_t r : readers[queue[k]]) {
+            if (--waitingOn[r] == 0) queue.push_back(r);
+        }
+    }
+    for (size_t i = 0; i < qs.size(); ++i) {
+        if (waitingOn[i] > 0) order.push_back(&qs[i]);
+    }
+    return order;
 }
 
 void Session::runQueries(bool forceAll) {
@@ -485,12 +520,13 @@ void Session::runQueries(bool forceAll) {
     // Queries form no cycle here, so a chain of N queries settles within N passes.
     std::set<std::string> forced;
     bool anyChanged = false;
-    for (size_t pass = 0; pass <= program_.queries.size(); ++pass) {
+    const std::vector<const QueryDef*> order = queriesInDependencyOrder();
+    for (size_t pass = 0; pass <= order.size(); ++pass) {
         bool changed = false;
-        for (const auto& q : program_.queries) {
-            if (cyclicQueries_.count(q.id) || !queryReady(q)) continue;
-            bool force = forceAll && forced.insert(q.id).second;
-            if (runSingleQuery(q, force)) changed = true;
+        for (const QueryDef* q : order) {
+            if (cyclicQueries_.count(q->id) || !queryReady(*q)) continue;
+            bool force = forceAll && forced.insert(q->id).second;
+            if (runSingleQuery(*q, force)) changed = true;
         }
         if (!changed) break;
         anyChanged = true;
@@ -519,9 +555,19 @@ bool Session::runSingleQuery(const QueryDef& q, bool force) {
     }
     lastQueryArgsJson_[q.id] = argsKey;
 
+    // Spec 6.1: a result for stale arguments is discarded. The call in flight, if any, was made
+    // for the arguments just replaced, or for the same ones on a forced run, which starts a new
+    // call. Either way it can't land, even when no new call starts because the tool is missing.
+    auto stale = queryInFlight_.find(q.id);
+    if (stale != queryInFlight_.end()) {
+        pendingCalls_.erase(stale->second);
+        queryInFlight_.erase(stale);
+    }
+
     auto it = tools_.find(toolName);
     if (it == tools_.end()) {
         // Spec 8.2: the query keeps its defaults or last good data, and reports the error
+        failedQueries_.insert(q.id);
         if (setToolError(q.id, false, "tool-not-found", toolName, "")) toolErrorsChanged_ = true;
         return false;
     }
@@ -541,10 +587,12 @@ bool Session::runSingleQuery(const QueryDef& q, bool force) {
 
 bool Session::applyQueryResult(const std::string& queryId, const std::string& toolName, ToolCallResult res) {
     if (res.ok) {
+        failedQueries_.erase(queryId);
         if (clearToolError(queryId)) toolErrorsChanged_ = true;
         queryResults_[queryId] = std::move(res.data);
         return true;
     }
+    failedQueries_.insert(queryId);
     if (setToolError(queryId, false, "tool-error", toolName, res.error)) toolErrorsChanged_ = true;
     return false;
 }

@@ -467,6 +467,57 @@ static void runUnitTests() {
         assert(l.completeToolCall(calls[3].id, ok(Value::makeObject({{"summary", Value::makeString("new")}}))));
         assert(textAt(l, 0) == "new");
 
+        // A result for arguments that changed is discarded, even when the new tool is missing and
+        // no new call starts. The missing-tool error stays (spec 6.1 and 8.2).
+        calls.clear();
+        Session st(lib);
+        st.registerAsyncTool("ok", later);
+        st.setProgram("$tool = \"ok\"\nq = Query($tool, {}, {result: \"default\"})\nroot = Stack([Text(q.result)])\n");
+        assert(calls.size() == 1 && st.pendingToolCalls() == 1);
+        st.setState("$tool", Value::makeString("missing"));
+        assert(toolErrs(st) == std::vector<std::string>{"tool-not-found q"} && st.pendingToolCalls() == 0);
+        assert(!st.completeToolCall(calls[0].id, ok(Value::makeObject({{"result", Value::makeString("STALE")}}))));
+        assert(textAt(st, 0) == "default" && toolErrs(st) == std::vector<std::string>{"tool-not-found q"});
+
+        // A query whose latest fetch failed keeps the queries that read it waiting until a fetch
+        // succeeds (spec 6.1). The upstream query runs first in either declaration order.
+        for (bool upstreamFirst : {true, false}) {
+            int downstream = 0;
+            Session f(lib);
+            f.registerTool("first", [](const Value& args) {
+                const Value* x = args.getField("x");
+                if (x && x->strVal == "bad") return ToolCallResult{false, Value::makeNull(), "bad input"};
+                return ToolCallResult{true, Value::makeObject({{"v", Value::makeNumber(1)}}), ""};
+            });
+            f.registerTool("second", [&](const Value&) { ++downstream; return ok(Value::makeString("done")); });
+            const std::string a = "a = Query(\"first\", {x: $x}, 0)\n";
+            const std::string b = "b = Query(\"second\", {a: a, x: $x}, \"default\")\n";
+            f.setProgram("$x = \"ok\"\n" + (upstreamFirst ? a + b : b + a) + "root = Stack([Text(b)])\n");
+            assert(downstream == 1);
+            f.setState("$x", Value::makeString("bad"));
+            assert(downstream == 1 && toolErrs(f) == std::vector<std::string>{"tool-error a"});
+            f.tick(1000);
+            assert(downstream == 1);
+            f.setState("$x", Value::makeString("fine"));  // the retry succeeds, so b runs again
+            assert(downstream == 2 && toolErrs(f).empty());
+        }
+
+        // A new stream replaces the program. A call made for the old program can't land in the
+        // new one, and the query runs again when the stream ends.
+        calls.clear();
+        Session ns(lib);
+        ns.registerAsyncTool("ok", later);
+        ns.setProgram("q = Query(\"ok\", {}, {result: \"default1\"})\nroot = Stack([Text(q.result)])\n");
+        assert(calls.size() == 1 && ns.pendingToolCalls() == 1);
+        ns.pushChunk("q = Query(\"ok\", {}, {result: \"default2\"})\nroot = Stack([Text(q.result)])\n");
+        assert(ns.pendingToolCalls() == 0);
+        ns.finishStream();
+        assert(calls.size() == 2 && textAt(ns, 0) == "default2");
+        assert(!ns.completeToolCall(calls[0].id, ok(Value::makeObject({{"result", Value::makeString("OLD")}}))));
+        assert(textAt(ns, 0) == "default2");
+        assert(ns.completeToolCall(calls[1].id, ok(Value::makeObject({{"result", Value::makeString("NEW")}}))));
+        assert(textAt(ns, 0) == "NEW");
+
         // A sync tool and an async tool that completes inside its handler behave the same
         Session i(lib);
         i.registerAsyncTool("lookup", [&](ToolCallId id, const Value&) {

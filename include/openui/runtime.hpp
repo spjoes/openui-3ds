@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -168,8 +169,17 @@ private:
                       const std::string& toolName, const std::string& detail);
     bool clearToolError(const std::string& statementId);
 
-    // Spec 6.1: a query that reads another query's result waits until that query has one
+    // Spec 6.1: a query whose latest fetch failed keeps the queries that read it waiting until
+    // a fetch succeeds. Unlike toolErrors_, a new stream doesn't clear this: it's the state of
+    // the query's data, not the error list.
+    std::set<std::string> failedQueries_;
+
+    // Spec 6.1: a query that reads another query's result waits until that query has one, and
+    // while that query's latest fetch has failed
     bool queryReady(const QueryDef& q) const;
+    // The program's queries with each one after the queries it reads, so one pass never runs a
+    // query on an upstream result that the same pass is about to replace or mark failed
+    std::vector<const QueryDef*> queriesInDependencyOrder() const;
 
     HostEventCallback eventCallback_;
     std::vector<HostEvent> emittedEvents_;

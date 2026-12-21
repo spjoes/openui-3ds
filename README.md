@@ -51,6 +51,7 @@ On Linux you can also run the simulator without building it. Download `openui3ds
   - `Query` and `Mutation` tools, and actions
   - incremental edits (patches)
 - Tool errors follow sections 8.2 and 8.3. A query or mutation whose call failed keeps its `tool-not-found` or `tool-error` in the error list until a later call succeeds. Another query's success or a state change doesn't clear it. The `tool-not-found` hint lists the registered tools.
+- Late tool results follow section 6.1. A result for arguments that have since changed is discarded, even when no new call started. A query whose latest fetch failed keeps the queries that read it waiting until a fetch succeeds, and queries always run after the queries they read. A new stream drops the calls made for the old program, and its queries run again when the stream ends.
 
 ### Streaming
 
