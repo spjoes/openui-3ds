@@ -23,5 +23,50 @@ sed -i.bak -e "s|href=\"style.css\"|href=\"style.css?v=$VER\"|" -e "s|src=\"app.
 rm "$DIST/index.html.bak"
 cp -R "$HERE/assets" "$HERE/vendor" "$DIST/"
 cp "$APP" "$DIST/openui3ds.3dsx"
+
+# The emulator has no network, so the images the built-in demos link to go on its virtual SD card.
+# The app reads an offline copy of an image URL before it downloads it. The copy's name is the URL
+# without the scheme, with each character other than a letter, digit, '.' or '-' replaced by '_'
+# (offlinePath in src/openui3ds/image_cache.cpp). A link that isn't an image is skipped.
+mkdir -p "$DIST/offline"
+names=()
+for url in $(grep -o 'https://[^"\\ )]*' "$HERE/../app/demos.hpp" | sort -u); do
+  name="$(printf '%s' "${url#*://}" | sed 's/[^A-Za-z0-9.-]/_/g')"
+  type="$(curl -fsSL --retry 3 -o "$DIST/offline/$name" -w '%{content_type}' "$url" || true)"
+  if [[ "$type" == image/* ]]; then
+    names+=("$name")
+  else
+    rm -f "$DIST/offline/$name"
+    echo "skipped $url (${type:-download failed})" >&2
+  fi
+done
+{
+  printf '['
+  sep=''
+  for n in ${names[@]+"${names[@]}"}; do printf '%s"%s"' "$sep" "$n"; sep=','; done
+  printf ']\n'
+} > "$DIST/offline/index.json"
+
+# GAEMBOY's worker puts only the game on the SD card. Teach it to also write the files the page
+# passes as `sdFiles` ({ path under sdmc:/, data }) before the emulator starts.
+python3 - "$DIST/gaemboy3ds-worker.js" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+anchor = "          m.removeRunDependency('gb3ds-idbfs');"
+if s.count(anchor) != 1:
+    sys.exit("gaemboy3ds-worker.js changed: can't add sdFiles")
+s = s.replace(anchor, """          for (const f of data.sdFiles || []) {
+            try {
+              const path = `${SAVES}/Azahar/sdmc/${f.path}`;
+              ensurePath(FS, path.slice(0, path.lastIndexOf('/')));
+              FS.writeFile(path, f.data);
+            } catch (err) {
+              logLine(`[openui3ds] could not write sdmc:/${f.path}: ${err}`);
+            }
+          }
+""" + anchor)
+open(p, 'w').write(s)
+PY
 touch "$DIST/.nojekyll"
 echo "web/dist ready: serve it with python3 web/serve.py"

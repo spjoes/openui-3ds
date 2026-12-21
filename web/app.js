@@ -54,6 +54,17 @@ const romRequest = fetch('openui3ds.3dsx')
   .then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.blob(); })
   .then((blob) => new File([blob], 'openui3ds.3dsx'));
 
+// The emulator has no network. web/build.sh saves the photos the demos link to, and they go on
+// the emulator's SD card, where the app looks for an offline copy of an image before downloading it.
+const offlineRequest = fetch('offline/index.json')
+  .then((r) => (r.ok ? r.json() : []))
+  .then((names) => Promise.all(names.map(async (name) => {
+    const r = await fetch(`offline/${encodeURIComponent(name)}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return { path: `3ds/openui3ds/offline/${name}`, data: new Uint8Array(await r.arrayBuffer()) };
+  })))
+  .catch((err) => { console.warn('Demo photos unavailable:', err); return []; });
+
 function unsupportedReason() {
   if (!window.crossOriginIsolated) return 'This page needs cross-origin isolation. Reload once; if it persists, try desktop Chrome.';
   if (!HTMLCanvasElement.prototype.transferControlToOffscreen) return 'This browser has no OffscreenCanvas. Try desktop Chrome, Edge or Safari 17+.';
@@ -92,7 +103,8 @@ async function bootEmulator() {
     initAudio();
     bootMessage('Starting openui3ds.3dsx…');
   };
-  worker.postMessage({ type: 'boot', file, extraArgs: ARGS, managedCache: true, canvas: offscreen }, [offscreen]);
+  const sdFiles = await offlineRequest;
+  worker.postMessage({ type: 'boot', file, sdFiles, extraArgs: ARGS, managedCache: true, canvas: offscreen }, [offscreen]);
 }
 
 async function startAudio() {

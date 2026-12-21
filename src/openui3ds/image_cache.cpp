@@ -1,8 +1,10 @@
 #include "openui3ds/image_cache.hpp"
+
 #include "openui3ds/stream_client.hpp"
 #include "openui3ds/version.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <curl/curl.h>
 #include <fstream>
 #include <sstream>
@@ -54,6 +56,30 @@ std::string resolveFilePath(const std::string& src) {
     }
 #endif
     return path;
+}
+
+// An offline copy of an image URL lives in the offline/ folder next to the app's other files:
+// sdmc:/3ds/openui3ds/offline/ on a 3DS. Its name is the URL without the scheme, with each
+// character other than a letter, a digit, '.' or '-' replaced by '_'. The browser demo puts the
+// demo photos there, since the emulator has no network.
+std::string offlinePath(const std::string& url) {
+    size_t at = url.find("://");
+    std::string name = at == std::string::npos ? url : url.substr(at + 3);
+    if (name.empty() || name.size() > 200) return "";
+    for (char& c : name) {
+        unsigned char u = static_cast<unsigned char>(c);
+        if (!std::isalnum(u) && c != '.' && c != '-') c = '_';
+    }
+    return resolveFilePath("offline/" + name);
+}
+
+bool readWholeFile(const std::string& path, std::string& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    return true;
 }
 
 // Box-filter downscale so the longest side is at most maxSide. Returns the new size.
@@ -154,22 +180,21 @@ const ImageCache::Image& ImageCache::request(const std::string& src) {
     if (src.empty()) {
         fail(e, "No image source");
     } else if (isNetworkSource(src)) {
-        e.isNetwork = true;
-        if (networkEnabled_) e.queued = true;
-        else fail(e, "Network disabled");
+        std::string offline = offlinePath(src);
+        if (!offline.empty() && readWholeFile(offline, e.bytes)) {
+            e.needsDecode = true;
+        } else {
+            e.isNetwork = true;
+            if (networkEnabled_) e.queued = true;
+            else fail(e, "Network disabled");
+        }
     } else if (startsWith(src, "data:")) {
         if (decodeDataUri(src, e.bytes)) e.needsDecode = true;
         else fail(e, "Bad data: URI");
+    } else if (readWholeFile(resolveFilePath(src), e.bytes)) {
+        e.needsDecode = true;
     } else {
-        std::ifstream f(resolveFilePath(src), std::ios::binary);
-        if (!f) {
-            fail(e, "File not found");
-        } else {
-            std::ostringstream ss;
-            ss << f.rdbuf();
-            e.bytes = ss.str();
-            e.needsDecode = true;
-        }
+        fail(e, "File not found");
     }
     return e.image;
 }

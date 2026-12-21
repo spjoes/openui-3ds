@@ -349,6 +349,7 @@ With neither file, HTTPS requests fail with "No CA bundle", and the app sends no
 
 Downloads are capped at 6 MB and 6 megapixels, decoded one per frame, and scaled down to at most 512 px on the long side. Up to 12 stay in texture memory. The app frees older ones and reloads them if they come back on screen. Relative paths are read from `sdmc:/3ds/openui3ds/`.
 
+Before it downloads an image URL, the app looks for an offline copy in `sdmc:/3ds/openui3ds/offline/`. The copy's name is the URL without `https://`, with each character other than a letter, a digit, `.`, or `-` replaced by `_`. For example, `https://picsum.photos/id/1040/800/450` becomes `picsum.photos_id_1040_800_450`. The emulator in the browser demo has no network, so the demo page puts the demos' photos there.
 
 ### If the ChatGPT callback is blocked
 
