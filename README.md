@@ -30,7 +30,7 @@ F=/tmp/openui-spec/spec/fixtures/1.0
 | Every complete program gives the same result as the official `lang-core`, in any chunking. The 2,108 cut-off or mutated programs that differ are listed by cause. | `make -f Makefile.host differential FIXTURES=$F` (needs Node) |
 | All 94 components render, including the chat library. | `make -f Makefile.host render-check` |
 | Programs nested up to 50,000 levels deep don't crash. `lang-core` overflows its stack on several of them. | `make -f Makefile.host test deep-check FIXTURES=$F` |
-| On an Old 3DS, the median streamed frame takes 16.7 ms, one screen refresh at 60 FPS. 95% take at most 33.4 ms, two refreshes. The CSV comes from a real 3DS, and [Speed on a real 3DS](#speed-on-a-real-3ds) says how to make your own. | `python3 tools/bench_table.py docs/bench/bench-old3ds.csv` |
+| On an Old 3DS, the median streamed frame takes 16.5 ms, one screen refresh at 60 FPS. 95% take at most 33.2 ms, two refreshes, and the slowest takes 33.8 ms. The CSVs come from a real 3DS, and [Speed on a real 3DS](#speed-on-a-real-3ds) says how to make your own. | `python3 tools/bench_table.py docs/bench/bench-old3ds.csv docs/bench/bench-old3ds-3d.csv` |
 
 On Linux you can also run the simulator without building it. Download `openui3ds-sim-linux-x86_64.tar.gz` from the [latest release](https://github.com/spjoes/openui-3ds/releases/latest), unpack it, and run `./openui3ds_sim` in the `openui3ds-sim` folder. It needs SDL2 and libcurl: `sudo apt install libsdl2-2.0-0 curl`.
 
@@ -55,7 +55,7 @@ On Linux you can also run the simulator without building it. Download `openui3ds
 ### Streaming
 
 - The streaming parser closes unfinished brackets and strings as tokens arrive, so the renderer draws the UI on every frame mid-stream. The parser re-parses only the statement that changed.
-- Each chunk evaluates the whole program once. A new statement can change what earlier statements resolve to, because a reference can point at a statement that hasn't arrived yet. Evaluating everything keeps every frame equal to a batch parse of the text so far. On an Old 3DS, parsing and evaluating a chunk takes 5.6 ms at the median, measured before v1.3.7, which halved that time in the simulator.
+- Each chunk evaluates the whole program once. A new statement can change what earlier statements resolve to, because a reference can point at a statement that hasn't arrived yet. Evaluating everything keeps every frame equal to a batch parse of the text so far. On an Old 3DS, parsing and evaluating a chunk takes 3.8 ms at the median, down from 5.6 ms before v1.3.7.
 - A render test checks that streaming doesn't change the final screen. It streams every demo, every example, and the all-components page through the real renderer, one byte at a time and then in random chunks. It draws a full frame after each chunk, 25,137 frames in all. When the stream ends, the last frame must match a one-shot render of the same program, draw call for draw call, on both screens.
 - The same test uses form controls while the stream is still arriving. It types into each `Input` and taps each `Switch`, `Select`, `Slider`, and radio button in the first frame it can be tapped. All 19 controls are used with more of the program still to come, and each keeps its value to the end of the stream.
 - The test also picks a tab, a section, and a carousel slide in the first frame each one appears. These selections are the renderer's own state, not `$state`. All 8 picks still hold when the stream ends.
@@ -69,24 +69,42 @@ On Linux you can also run the simulator without building it. Download `openui3ds
 
 ### Speed on a real 3DS
 
-These numbers come from an Old 3DS with the 3D slider off. The app runs the CPU at 268 MHz on every model. The benchmark streams the 7 built-in demos 16 bytes per frame, the chunk size the app uses, with no network. Each frame parses the new chunk, evaluates the program received so far, and lays out and draws both screens.
+These numbers come from an Old 3DS running v1.3.8. The app runs the CPU at 268 MHz on every model. The benchmark streams the 7 built-in demos 16 bytes per frame, the chunk size the app uses, with no network. Each frame parses the new chunk, evaluates the program received so far, and lays out and draws both screens.
+
+With the 3D slider off:
 
 | Demo | Chunks | Parse and evaluate, ms (median / p95) | Layout and draw, ms (median / p95) | GPU, ms (median) | Min FPS | Peak heap, MB |
 |---|---:|---:|---:|---:|---:|---:|
-| 3D Analytics | 64 | 8.34 / 12.50 | 6.20 / 10.56 | 2.59 | 29 | 2.0 |
-| Live Queries | 62 | 4.70 / 7.44 | 5.16 / 7.06 | 2.60 | 27 | 2.0 |
-| 3DS Form + swkbd | 71 | 5.20 / 7.64 | 8.36 / 11.31 | 2.91 | 30 | 2.0 |
-| Components | 60 | 5.18 / 7.17 | 7.16 / 9.30 | 2.77 | 30 | 2.0 |
-| Standard Library | 128 | 7.86 / 11.49 | 10.52 / 16.10 | 2.96 | 20 | 2.1 |
-| 3DS Hardware | 69 | 5.59 / 9.19 | 6.88 / 9.09 | 2.80 | 30 | 2.0 |
-| Trip Planner | 78 | 4.14 / 6.85 | 8.37 / 12.16 | 3.05 | 30 | 2.1 |
-| **All demos** | 532 | 5.57 / 11.00 | 7.43 / 13.09 | 2.85 | 20 | 2.1 |
+| 3D Analytics | 64 | 5.09 / 7.26 | 6.28 / 10.74 | 2.67 | 30 | 2.0 |
+| Live Queries | 62 | 3.34 / 4.86 | 5.13 / 7.01 | 2.54 | 51 | 2.0 |
+| 3DS Form + swkbd | 71 | 3.55 / 4.80 | 8.43 / 11.13 | 2.89 | 31 | 2.0 |
+| Components | 60 | 3.59 / 4.50 | 7.14 / 9.25 | 2.72 | 57 | 2.0 |
+| Standard Library | 128 | 4.64 / 6.60 | 10.73 / 16.41 | 3.00 | 30 | 2.1 |
+| 3DS Hardware | 69 | 3.69 / 5.68 | 6.92 / 9.10 | 2.78 | 30 | 2.0 |
+| Trip Planner | 78 | 3.09 / 4.75 | 8.71 / 12.12 | 3.04 | 30 | 2.1 |
+| **All demos** | 532 | 3.76 / 6.53 | 7.59 / 13.59 | 2.85 | 30 | 2.1 |
 
-- The median frame, parse to screen, takes 16.7 ms, one screen refresh at 60 FPS. The 95th percentile takes 33.4 ms, two refreshes at 30 FPS.
-- Evaluation runs over the whole program received so far, so its time grows with the program. The slowest frame, 49 ms, is the one where the 2 KB Standard Library stream ends. The final parse and evaluation take 19 ms of it.
+- The median frame, parse to screen, takes 16.5 ms, one screen refresh at 60 FPS. The 95th percentile takes 33.2 ms, two refreshes at 30 FPS. The slowest frame takes 33.8 ms.
+- Evaluation runs over the whole program received so far, so its time grows with the program. The end of the 2 KB Standard Library stream takes 6.6 ms to parse and evaluate. In v1.3.5, before incremental streaming, it took 19.4 ms, and that frame took 49 ms. The v1.3.5 run is [`docs/bench/bench-old3ds-v1.3.5.csv`](docs/bench/bench-old3ds-v1.3.5.csv).
 - Layout and draw is citro3d's CPU time for the frame, without the wait for the screen refresh. GPU is citro3d's time to draw the frame. Peak heap is the most memory in use from `malloc` at once, read with `mallinfo()`.
 
-To measure a 3DS yourself, hold **L** and press **Y** in the app. It shows a summary and writes `/3ds/openui3ds/bench-<model>.csv` to the SD card, with `-3d` added when the 3D slider is up. `python3 tools/bench_table.py <csv>` turns the file into this table. The run above is [`docs/bench/bench-old3ds.csv`](docs/bench/bench-old3ds.csv). The simulator runs the same benchmark with `--bench`, but its numbers don't predict 3DS speed.
+With the 3D slider up, the app draws the top screen twice, once for each eye:
+
+| Demo | Chunks | Parse and evaluate, ms (median / p95) | Layout and draw, ms (median / p95) | GPU, ms (median) | Min FPS | Peak heap, MB |
+|---|---:|---:|---:|---:|---:|---:|
+| 3D Analytics | 64 | 5.72 / 7.71 | 9.57 / 15.41 | 3.87 | 29 | 2.0 |
+| Live Queries | 62 | 3.89 / 5.34 | 7.35 / 9.44 | 3.81 | 26 | 2.0 |
+| 3DS Form + swkbd | 71 | 4.06 / 5.36 | 13.10 / 16.02 | 4.39 | 30 | 2.0 |
+| Components | 60 | 4.08 / 5.11 | 11.33 / 13.68 | 4.35 | 30 | 2.0 |
+| Standard Library | 128 | 5.25 / 7.23 | 16.20 / 21.75 | 4.82 | 29 | 2.1 |
+| 3DS Hardware | 69 | 4.19 / 6.40 | 10.20 / 13.87 | 4.36 | 30 | 2.0 |
+| Trip Planner | 78 | 2.43 / 5.10 | 12.96 / 17.13 | 4.62 | 30 | 2.1 |
+| **All demos** | 532 | 4.18 / 7.05 | 11.71 / 18.90 | 4.41 | 26 | 2.1 |
+
+- Layout and draw rises from 7.59 ms to 11.71 ms at the median, and GPU time rises from 2.85 ms to 4.41 ms.
+- The median frame takes 17.8 ms, just over one screen refresh. The 95th percentile takes 33.6 ms, two refreshes at 30 FPS. The slowest frame takes 38.3 ms.
+
+To measure a 3DS yourself, hold **L** and press **Y** in the app. It shows a summary and writes `/3ds/openui3ds/bench-<model>.csv` to the SD card, with `-3d` added when the 3D slider is up. `python3 tools/bench_table.py <csv>` turns each file into a table like these. The runs above are [`docs/bench/bench-old3ds.csv`](docs/bench/bench-old3ds.csv) and [`docs/bench/bench-old3ds-3d.csv`](docs/bench/bench-old3ds-3d.csv). The simulator runs the same benchmark with `--bench`, but its numbers don't predict 3DS speed.
 
 ### Code quality
 
